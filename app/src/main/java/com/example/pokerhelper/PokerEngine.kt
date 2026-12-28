@@ -1,84 +1,152 @@
 package com.example.pokerhelper
 
-data class Card(val rank: Int, val suit: Char) {
-    companion object {
-        fun parse(raw: String): Card? {
-            val s = raw.trim().uppercase()
-            if (s.length < 2) return null
-            val suit = s.last()
-            if (suit !in listOf('S', 'H', 'D', 'C')) return null
-            val rankStr = s.dropLast(1)
-            val rank = when (rankStr) {
-                "2" -> 2; "3" -> 3; "4" -> 4; "5" -> 5; "6" -> 6
-                "7" -> 7; "8" -> 8; "9" -> 9; "10", "T" -> 10
-                "J" -> 11; "Q" -> 12; "K" -> 13; "A" -> 14
-                else -> return null
-            }
-            return Card(rank, suit)
-        }
-    }
-}
+data class Card(val rank: Int, val suit: Char) // rank: 2..14 (11=J, 12=Q, 13=K, 14=A), suit: H, D, S, C
 
 object PokerEngine {
+
     /**
-     * Returns indices (0..4) of cards to HOLD using simplified Jacks or Better strategy.
+     * Optimal Jacks or Better strategy tailored for Stake's paytable:
+     * Royal Flush 800x | Straight Flush 60x | 4 of a Kind 22x | Full House 9x
+     * Flush 6x | Straight 4x | 3 of a Kind 3x | 2 Pair 2x | Jacks or Better 1x
+     *
+     * Returns sorted list of 0-based indices (0..4) to HOLD.
      */
     fun getOptimalHolds(cards: List<Card>): List<Int> {
         if (cards.size != 5) return emptyList()
 
-        val rankCounts = cards.groupingBy { it.rank }.eachCount()
-        val suitCounts = cards.groupingBy { it.suit }.eachCount()
+        val byRank = cards.indices.groupBy { cards[it].rank }
+        val bySuit = cards.indices.groupBy { cards[it].suit }
 
-        val isFlush = suitCounts.values.any { it == 5 }
-        val sortedRanks = cards.map { it.rank }.sorted()
-        val isStraight = sortedRanks.zipWithNext().all { (a, b) -> b - a == 1 } ||
-                sortedRanks == listOf(2, 3, 4, 5, 14)
+        val maxSuitGroup = bySuit.values.maxByOrNull { it.size } ?: emptyList()
+        val isFlush = maxSuitGroup.size == 5
+        val isStraight = isStraightRanks(cards.map { it.rank })
 
-        // 1. Hold made Straight / Flush / Full House / Four of a Kind
-        if (isFlush || isStraight) return listOf(0, 1, 2, 3, 4)
-        if (rankCounts.values.any { it == 4 }) {
-            val quadRank = rankCounts.entries.first { it.value == 4 }.key
-            return cards.indices.filter { cards[it].rank == quadRank }
+        // 1. Royal Flush, Straight Flush, Four of a Kind
+        if (isFlush && isStraight) return listOf(0, 1, 2, 3, 4)
+        val quads = byRank.values.firstOrNull { it.size == 4 }
+        if (quads != null) return quads.sorted()
+
+        // 2. 4 to a Royal Flush
+        findBestSubset(cards, bySuit, 4) { isRoyalSubset(it) }?.let { return it }
+
+        // 3. Full House, Flush, Straight, Three of a Kind
+        val trips = byRank.values.firstOrNull { it.size == 3 }
+        val pairs = byRank.values.filter { it.size == 2 }
+        if (trips != null && pairs.isNotEmpty()) return listOf(0, 1, 2, 3, 4)
+        if (isFlush) return listOf(0, 1, 2, 3, 4)
+        if (isStraight) return listOf(0, 1, 2, 3, 4)
+        if (trips != null) return trips.sorted()
+
+        // 4. 4 to a Straight Flush
+        findBestSubset(cards, bySuit, 4) { isStraightDrawSubset(it, 4) }?.let { return it }
+
+        // 5. Two Pair
+        if (pairs.size == 2) return (pairs[0] + pairs[1]).sorted()
+
+        // 6. High Pair (J, Q, K, A)
+        val highPair = pairs.firstOrNull { cards[it[0]].rank >= 11 }
+        if (highPair != null) return highPair.sorted()
+
+        // 7. 3 to a Royal Flush
+        findBestSubset(cards, bySuit, 3) { isRoyalSubset(it) }?.let { return it }
+
+        // 8. 4 to a Flush
+        if (maxSuitGroup.size == 4) return maxSuitGroup.sorted()
+
+        // 9. Low Pair (2..10)
+        val lowPair = pairs.firstOrNull()
+        if (lowPair != null) return lowPair.sorted()
+
+        // 10. 4 to an Outside Straight (e.g. 5-6-7-8, not A-2-3-4 or J-Q-K-A)
+        findOutsideStraight4(cards)?.let { return it }
+
+        // 11. 2 Suited High Cards (J, Q, K, A of same suit)
+        val suitedHigh2 = bySuit.values
+            .map { idxs -> idxs.filter { cards[it].rank >= 11 } }
+            .firstOrNull { it.size >= 2 }
+        if (suitedHigh2 != null) return suitedHigh2.sortedByDescending { cards[it].rank }.take(2).sorted()
+
+        // 12. 3 to a Straight Flush
+        findBestSubset(cards, bySuit, 3) { isStraightDrawSubset(it, 3) }?.let { return it }
+
+        // 13. 2 Unsuited High Cards (lowest 2 if more than 2, e.g. Q+J over K+J)
+        val highCards = cards.indices.filter { cards[it].rank >= 11 }.sortedBy { cards[it].rank }
+        if (highCards.size >= 2) return highCards.take(2).sorted()
+
+        // 14. Suited 10 + High Card (10J, 10Q, 10K)
+        for (idxs in bySuit.values) {
+            val ten = idxs.firstOrNull { cards[it].rank == 10 }
+            val high = idxs.firstOrNull { cards[it].rank in 11..13 }
+            if (ten != null && high != null) return listOf(ten, high).sorted()
         }
-        if (rankCounts.values.contains(3) && rankCounts.values.contains(2)) {
-            return listOf(0, 1, 2, 3, 4)
-        }
 
-        // 2. Hold 4 to a Flush
-        suitCounts.entries.firstOrNull { it.value == 4 }?.let { entry ->
-            return cards.indices.filter { cards[it].suit == entry.key }
-        }
+        // 15. Single High Card (J, Q, K, A)
+        if (highCards.isNotEmpty()) return listOf(highCards.last())
 
-        // 3. Hold Three of a Kind
-        rankCounts.entries.firstOrNull { it.value == 3 }?.let { entry ->
-            return cards.indices.filter { cards[it].rank == entry.key }
-        }
-
-        // 4. Hold Two Pair
-        val pairs = rankCounts.filter { it.value == 2 }.keys
-        if (pairs.size == 2) {
-            return cards.indices.filter { cards[it].rank in pairs }
-        }
-
-        // 5. Hold High Pair (J, Q, K, A)
-        pairs.firstOrNull { it >= 11 }?.let { highPair ->
-            return cards.indices.filter { cards[it].rank == highPair }
-        }
-
-        // 6. Hold 3 to a Flush
-        suitCounts.entries.firstOrNull { it.value == 3 }?.let { entry ->
-            return cards.indices.filter { cards[it].suit == entry.key }
-        }
-
-        // 7. Hold Low Pair (2..10)
-        pairs.firstOrNull()?.let { lowPair ->
-            return cards.indices.filter { cards[it].rank == lowPair }
-        }
-
-        // 8. Hold High Cards (J, Q, K, A)
-        val highCards = cards.indices.filter { cards[it].rank >= 11 }
-        if (highCards.isNotEmpty()) return highCards
-
+        // 16. Draw 5 new cards
         return emptyList()
+    }
+
+    private fun isStraightRanks(ranks: List<Int>): Boolean {
+        val sorted = ranks.distinct().sorted()
+        if (sorted.size != 5) return false
+        if (sorted[4] - sorted[0] == 4) return true
+        // Wheel straight: A-2-3-4-5
+        return sorted == listOf(2, 3, 4, 5, 14)
+    }
+
+    private fun isRoyalSubset(ranks: List<Int>): Boolean {
+        return ranks.all { it >= 10 } && ranks.distinct().size == ranks.size
+    }
+
+    private fun isStraightDrawSubset(ranks: List<Int>, size: Int): Boolean {
+        val distinct = ranks.distinct().sorted()
+        if (distinct.size != size) return false
+        if (distinct.last() - distinct.first() <= 4) return true
+        // Handle Ace-low straight draws (A-2-3-4-5)
+        if (distinct.contains(14)) {
+            val low = distinct.map { if (it == 14) 1 else it }.sorted()
+            if (low.last() - low.first() <= 4) return true
+        }
+        return false
+    }
+
+    private fun findBestSubset(
+        cards: List<Card>,
+        bySuit: Map<Char, List<Int>>,
+        size: Int,
+        predicate: (List<Int>) -> Boolean
+    ): List<Int>? {
+        for (suitGroup in bySuit.values) {
+            if (suitGroup.size < size) continue
+            val combos = combinations(suitGroup, size)
+            for (combo in combos) {
+                if (predicate(combo.map { cards[it].rank })) {
+                    return combo.sorted()
+                }
+            }
+        }
+        return null
+    }
+
+    private fun findOutsideStraight4(cards: List<Card>): List<Int>? {
+        val combos = combinations(listOf(0, 1, 2, 3, 4), 4)
+        for (combo in combos) {
+            val ranks = combo.map { cards[it].rank }.distinct().sorted()
+            if (ranks.size == 4 && ranks[3] - ranks[0] == 3 && ranks[0] >= 2 && ranks[3] <= 13) {
+                return combo.sorted()
+            }
+        }
+        return null
+    }
+
+    private fun combinations(list: List<Int>, k: Int): List<List<Int>> {
+        if (k == 0) return listOf(emptyList())
+        if (list.isEmpty()) return emptyList()
+        val head = list.first()
+        val tail = list.drop(1)
+        val withHead = combinations(tail, k - 1).map { listOf(head) + it }
+        val withoutHead = combinations(tail, k)
+        return withHead + withoutHead
     }
 }
