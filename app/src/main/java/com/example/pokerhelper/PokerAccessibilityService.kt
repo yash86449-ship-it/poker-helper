@@ -12,7 +12,10 @@ import android.view.accessibility.AccessibilityNodeInfo
 class PokerAccessibilityService : AccessibilityService() {
 
     private val handler = Handler(Looper.getMainLooper())
-    private var lastDumpTime = 0L
+    private var lastSignature = ""
+    private var lastCheckTime = 0L
+
+    private val validRanks = setOf("2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A")
 
     companion object {
         var isRunning = false
@@ -28,35 +31,81 @@ class PokerAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (!isRunning || event == null) return
         val root = rootInActiveWindow ?: return
-
-        // Skip logging inside our own helper app so the log stays clean
-        val activePkg = root.packageName?.toString() ?: ""
+        val activePkg = root.packageName?.toString() ?: return
         if (activePkg == packageName) return
 
-        // Throttle dumps to once every 2 seconds
         val now = System.currentTimeMillis()
-        if (now - lastDumpTime < 2000L) return
-        lastDumpTime = now
+        if (now - lastCheckTime < 600L) return
+        lastCheckTime = now
 
-        val foundTexts = mutableListOf<String>()
-        collectNodes(root, foundTexts)
+        val flatNodes = mutableListOf<AccessibilityNodeInfo>()
+        collectAllNodes(root, flatNodes)
 
-        if (foundTexts.isNotEmpty()) {
-            val preview = foundTexts.take(40).joinToString(" | ")
-            onLog?.invoke("[$activePkg]: $preview")
-        } else {
-            onLog?.invoke("[$activePkg]: No readable text nodes found.")
+        // Find rank nodes (2..10, J, Q, K, A) and HOLD buttons
+        val rankNodes = flatNodes.filter {
+            val t = it.text?.toString()?.trim()?.uppercase()
+            t != null && t in validRanks
+        }
+        val holdNodes = flatNodes.filter {
+            it.text?.toString()?.trim()?.uppercase() == "HOLD"
+        }
+
+        if (rankNodes.size < 5) return
+
+        // Take the last 5 rank nodes (in Stake, cards appear right after the payout table)
+        val handRankNodes = rankNodes.takeLast(5)
+        val cards = mutableListOf<Card>()
+        val rects = mutableListOf<Rect>()
+
+        for (node in handRankNodes) {
+            val rankText = node.text?.toString()?.trim()?.uppercase() ?: return
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            rects.add(r)
+
+            val suit = if (ScreenCaptureService.isCapturing) {
+                ScreenCaptureService.detectSuitBelow(r.left, r.bottom, r.right, r.height()) ?: 'S'
+            } else {
+                'S'
+            }
+
+            val rankInt = when (rankText) {
+                "2" -> 2; "3" -> 3; "4" -> 4; "5" -> 5; "6" -> 6
+                "7" -> 7; "8" -> 8; "9" -> 9; "10" -> 10
+                "J" -> 11; "Q" -> 12; "K" -> 13; "A" -> 14
+                else -> return
+            }
+            cards.add(Card(rankInt, suit))
+        }
+
+        val signature = cards.joinToString("-") { "${it.rank}${it.suit}" }
+        if (signature == lastSignature) return
+        lastSignature = signature
+
+        val holds = PokerEngine.getOptimalHolds(cards)
+        val suitStatus = if (ScreenCaptureService.isCapturing) "FULL" else "RANK-ONLY"
+        onLog?.invoke("[$suitStatus] Hand: $signature | Hold slots: $holds")
+
+        // Tap each card to hold it
+        holds.forEachIndexed { idx, slot ->
+            val targetRect = if (holdNodes.size == 5) {
+                val hr = Rect()
+                holdNodes[slot].getBoundsInScreen(hr)
+                hr
+            } else {
+                rects[slot]
+            }
+            handler.postDelayed({
+                tapAt(targetRect.exactCenterX(), targetRect.exactCenterY())
+            }, (idx + 1) * tapDelayMs)
         }
     }
 
-    private fun collectNodes(node: AccessibilityNodeInfo?, out: MutableList<String>) {
+    private fun collectAllNodes(node: AccessibilityNodeInfo?, out: MutableList<AccessibilityNodeInfo>) {
         if (node == null) return
-        val t = node.text?.toString()?.trim()
-        val d = node.contentDescription?.toString()?.trim()
-        if (!t.isNullOrEmpty()) out.add(t)
-        if (!d.isNullOrEmpty() && d != t) out.add("desc:$d")
+        out.add(node)
         for (i in 0 until node.childCount) {
-            collectNodes(node.getChild(i), out)
+            collectAllNodes(node.getChild(i), out)
         }
     }
 
