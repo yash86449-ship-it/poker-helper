@@ -1,12 +1,17 @@
 package com.example.pokerhelper
 
+import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.media.projection.MediaProjectionManager
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.widget.Button
 import android.widget.SeekBar
 import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 
 class MainActivity : AppCompatActivity() {
@@ -16,12 +21,28 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnToggle: Button
     private lateinit var cardButtons: List<Button>
 
-    private val deck = listOf(
-        "AS", "KS", "QS", "JS", "10S", "9S", "8S", "7S", "6S", "5S", "4S", "3S", "2S",
-        "AH", "KH", "QH", "JH", "10H", "9H", "8H", "7H", "6H", "5H", "4H", "3H", "2H",
-        "AD", "KD", "QD", "JD", "10D", "9D", "8D", "7D", "6D", "5D", "4D", "3D", "2D",
-        "AC", "KC", "QC", "JC", "10C", "9C", "8C", "7C", "6C", "5C", "4C", "3C", "2C"
-    )
+    private val captureLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            val intent = Intent(this, ScreenCaptureService::class.java).apply {
+                putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, result.resultCode)
+                putExtra(ScreenCaptureService.EXTRA_DATA, result.data)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
+            PokerAccessibilityService.isRunning = true
+            btnToggle.text = "Stop Service"
+            tvStatus.text = "Service Status: ON (Full Suit Capture)"
+            tvStatus.setTextColor(Color.parseColor("#4CAF50"))
+            tvLog.text = "Screen capture started.\n${tvLog.text}"
+        } else {
+            tvLog.text = "Screen capture permission denied.\n${tvLog.text}"
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -43,12 +64,6 @@ class MainActivity : AppCompatActivity() {
             findViewById(R.id.card4)
         )
 
-        cardButtons.forEach { btn ->
-            btn.setOnClickListener {
-                btn.setBackgroundColor(Color.parseColor("#2E7D32"))
-            }
-        }
-
         PokerAccessibilityService.onLog = { msg ->
             runOnUiThread {
                 tvLog.text = "$msg\n${tvLog.text}"
@@ -60,12 +75,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnToggle.setOnClickListener {
-            PokerAccessibilityService.isRunning = !PokerAccessibilityService.isRunning
-            if (PokerAccessibilityService.isRunning) {
-                btnToggle.text = "Stop Service"
-                tvStatus.text = "Service Status: ON"
-                tvStatus.setTextColor(Color.parseColor("#4CAF50"))
+            if (!PokerAccessibilityService.isRunning) {
+                val mpManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                captureLauncher.launch(mpManager.createScreenCaptureIntent())
             } else {
+                PokerAccessibilityService.isRunning = false
+                stopService(Intent(this, ScreenCaptureService::class.java))
                 btnToggle.text = "Start Service"
                 tvStatus.text = "Service Status: OFF"
                 tvStatus.setTextColor(Color.parseColor("#FF9800"))
@@ -82,17 +97,7 @@ class MainActivity : AppCompatActivity() {
         })
 
         btnDeal.setOnClickListener {
-            val hand = deck.shuffled().take(5)
-            cardButtons.forEachIndexed { idx, btn ->
-                val cardStr = hand[idx]
-                btn.text = cardStr
-                btn.setBackgroundColor(Color.parseColor("#222222"))
-                if (cardStr.endsWith("H") || cardStr.endsWith("D")) {
-                    btn.setTextColor(Color.parseColor("#FF6666"))
-                } else {
-                    btn.setTextColor(Color.WHITE)
-                }
-            }
+            tvLog.text = "Switch to Chrome to test Stake auto-hold.\n${tvLog.text}"
         }
     }
 }
