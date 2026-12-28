@@ -30,74 +30,75 @@ class PokerAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (!isRunning || event == null) return
-        val root = rootInActiveWindow ?: return
-        val activePkg = root.packageName?.toString() ?: return
-        if (activePkg == packageName) return
+        try {
+            val root = rootInActiveWindow ?: return
+            val activePkg = root.packageName?.toString() ?: return
+            if (activePkg == packageName) return
 
-        val now = System.currentTimeMillis()
-        if (now - lastCheckTime < 600L) return
-        lastCheckTime = now
+            val now = System.currentTimeMillis()
+            if (now - lastCheckTime < 800L) return
+            lastCheckTime = now
 
-        val flatNodes = mutableListOf<AccessibilityNodeInfo>()
-        collectAllNodes(root, flatNodes)
+            val flatNodes = mutableListOf<AccessibilityNodeInfo>()
+            collectAllNodes(root, flatNodes)
 
-        // Find rank nodes (2..10, J, Q, K, A) and HOLD buttons
-        val rankNodes = flatNodes.filter {
-            val t = it.text?.toString()?.trim()?.uppercase()
-            t != null && t in validRanks
-        }
-        val holdNodes = flatNodes.filter {
-            it.text?.toString()?.trim()?.uppercase() == "HOLD"
-        }
-
-        if (rankNodes.size < 5) return
-
-        // Take the last 5 rank nodes (in Stake, cards appear right after the payout table)
-        val handRankNodes = rankNodes.takeLast(5)
-        val cards = mutableListOf<Card>()
-        val rects = mutableListOf<Rect>()
-
-        for (node in handRankNodes) {
-            val rankText = node.text?.toString()?.trim()?.uppercase() ?: return
-            val r = Rect()
-            node.getBoundsInScreen(r)
-            rects.add(r)
-
-            val suit = if (ScreenCaptureService.isCapturing) {
-                ScreenCaptureService.detectSuitBelow(r.left, r.bottom, r.right, r.height()) ?: 'S'
-            } else {
-                'S'
+            val rankNodes = flatNodes.filter {
+                val t = it.text?.toString()?.trim()?.uppercase()
+                t != null && t in validRanks
+            }
+            val holdNodes = flatNodes.filter {
+                it.text?.toString()?.trim()?.uppercase() == "HOLD"
             }
 
-            val rankInt = when (rankText) {
-                "2" -> 2; "3" -> 3; "4" -> 4; "5" -> 5; "6" -> 6
-                "7" -> 7; "8" -> 8; "9" -> 9; "10" -> 10
-                "J" -> 11; "Q" -> 12; "K" -> 13; "A" -> 14
-                else -> return
+            if (rankNodes.size < 5) return
+
+            val handRankNodes = rankNodes.takeLast(5)
+            val cards = mutableListOf<Card>()
+            val rects = mutableListOf<Rect>()
+
+            for (node in handRankNodes) {
+                val rankText = node.text?.toString()?.trim()?.uppercase() ?: return
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                rects.add(r)
+
+                val suit = if (ScreenCaptureService.isCapturing) {
+                    ScreenCaptureService.detectSuitBelow(r.left, r.bottom, r.right, r.height()) ?: 'S'
+                } else {
+                    'S'
+                }
+
+                val rankInt = when (rankText) {
+                    "2" -> 2; "3" -> 3; "4" -> 4; "5" -> 5; "6" -> 6
+                    "7" -> 7; "8" -> 8; "9" -> 9; "10" -> 10
+                    "J" -> 11; "Q" -> 12; "K" -> 13; "A" -> 14
+                    else -> return
+                }
+                cards.add(Card(rankInt, suit))
             }
-            cards.add(Card(rankInt, suit))
-        }
 
-        val signature = cards.joinToString("-") { "${it.rank}${it.suit}" }
-        if (signature == lastSignature) return
-        lastSignature = signature
+            val signature = cards.joinToString("-") { "${it.rank}${it.suit}" }
+            if (signature == lastSignature) return
+            lastSignature = signature
 
-        val holds = PokerEngine.getOptimalHolds(cards)
-        val suitStatus = if (ScreenCaptureService.isCapturing) "FULL" else "RANK-ONLY"
-        onLog?.invoke("[$suitStatus] Hand: $signature | Hold slots: $holds")
+            val holds = PokerEngine.getOptimalHolds(cards)
+            val suitStatus = if (ScreenCaptureService.isCapturing) "FULL" else "RANK-ONLY"
+            onLog?.invoke("[$suitStatus] Hand: $signature | Hold slots: $holds")
 
-        // Tap each card to hold it
-        holds.forEachIndexed { idx, slot ->
-            val targetRect = if (holdNodes.size == 5) {
-                val hr = Rect()
-                holdNodes[slot].getBoundsInScreen(hr)
-                hr
-            } else {
-                rects[slot]
+            holds.forEachIndexed { idx, slot ->
+                val targetRect = if (holdNodes.size == 5) {
+                    val hr = Rect()
+                    holdNodes[slot].getBoundsInScreen(hr)
+                    hr
+                } else {
+                    rects[slot]
+                }
+                handler.postDelayed({
+                    tapAt(targetRect.exactCenterX(), targetRect.exactCenterY())
+                }, (idx + 1) * tapDelayMs)
             }
-            handler.postDelayed({
-                tapAt(targetRect.exactCenterX(), targetRect.exactCenterY())
-            }, (idx + 1) * tapDelayMs)
+        } catch (e: Throwable) {
+            onLog?.invoke("ERR: ${e.javaClass.simpleName}: ${e.message}")
         }
     }
 
