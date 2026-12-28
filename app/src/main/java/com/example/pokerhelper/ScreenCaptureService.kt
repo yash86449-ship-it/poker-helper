@@ -50,10 +50,13 @@ class ScreenCaptureService : Service() {
 
                 val cx = ((left + right) / 2).coerceIn(0, bmp.width - 1)
                 val startY = (bottom + 4).coerceIn(0, bmp.height - 1)
-                val endY = (bottom + (cardHeight * 1.4f).toInt()).coerceIn(startY + 1, bmp.height - 1)
+                val endY = (bottom + (cardHeight * 1.4f).toInt()).coerceIn(0, bmp.height)
+                if (endY <= startY) return null
+
                 val halfW = ((right - left) * 0.7f).toInt().coerceAtLeast(12)
                 val startX = (cx - halfW).coerceIn(0, bmp.width - 1)
-                val endX = (cx + halfW).coerceIn(startX + 1, bmp.width - 1)
+                val endX = (cx + halfW).coerceIn(0, bmp.width)
+                if (endX <= startX) return null
 
                 var redCount = 0
                 var darkCount = 0
@@ -207,7 +210,6 @@ class ScreenCaptureService : Service() {
         imageReader?.setOnImageAvailableListener({ reader ->
             val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
             val now = System.currentTimeMillis()
-            // Throttle to ~2 frames per second to prevent RAM spikes and crashes
             if (now - lastFrameTime < 500L) {
                 image.close()
                 return@setOnImageAvailableListener
