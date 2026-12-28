@@ -29,11 +29,13 @@ class ScreenCaptureService : Service() {
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
     private val handler = Handler(Looper.getMainLooper())
+    private var lastFrameTime = 0L
 
     companion object {
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_DATA = "data"
         private const val CHANNEL_ID = "poker_capture_channel"
+        private val bitmapLock = Any()
 
         @Volatile
         var latestBitmap: Bitmap? = null
@@ -42,71 +44,75 @@ class ScreenCaptureService : Service() {
         var isCapturing: Boolean = false
 
         fun detectSuitBelow(left: Int, bottom: Int, right: Int, cardHeight: Int): Char? {
-            val bmp = latestBitmap ?: return null
-            val cx = ((left + right) / 2).coerceIn(0, bmp.width - 1)
-            val startY = (bottom + 4).coerceIn(0, bmp.height - 1)
-            val endY = (bottom + (cardHeight * 1.4f).toInt()).coerceIn(startY + 1, bmp.height - 1)
-            val halfW = ((right - left) * 0.7f).toInt().coerceAtLeast(12)
-            val startX = (cx - halfW).coerceIn(0, bmp.width - 1)
-            val endX = (cx + halfW).coerceIn(startX + 1, bmp.width - 1)
+            synchronized(bitmapLock) {
+                val bmp = latestBitmap ?: return null
+                if (bmp.isRecycled) return null
 
-            var redCount = 0
-            var darkCount = 0
-            var minX = endX
-            var maxX = startX
-            var minY = endY
-            var maxY = startY
+                val cx = ((left + right) / 2).coerceIn(0, bmp.width - 1)
+                val startY = (bottom + 4).coerceIn(0, bmp.height - 1)
+                val endY = (bottom + (cardHeight * 1.4f).toInt()).coerceIn(startY + 1, bmp.height - 1)
+                val halfW = ((right - left) * 0.7f).toInt().coerceAtLeast(12)
+                val startX = (cx - halfW).coerceIn(0, bmp.width - 1)
+                val endX = (cx + halfW).coerceIn(startX + 1, bmp.width - 1)
 
-            val suitPoints = mutableListOf<Pair<Int, Int>>()
+                var redCount = 0
+                var darkCount = 0
+                var minX = endX
+                var maxX = startX
+                var minY = endY
+                var maxY = startY
 
-            for (y in startY until endY step 2) {
-                for (x in startX until endX step 2) {
-                    val p = bmp.getPixel(x, y)
-                    val r = Color.red(p)
-                    val g = Color.green(p)
-                    val b = Color.blue(p)
+                val suitPoints = mutableListOf<Pair<Int, Int>>()
 
-                    val isRed = r > 180 && g < 110 && b < 130
-                    val isDark = r < 70 && g < 85 && b < 95
+                for (y in startY until endY step 2) {
+                    for (x in startX until endX step 2) {
+                        val p = bmp.getPixel(x, y)
+                        val r = Color.red(p)
+                        val g = Color.green(p)
+                        val b = Color.blue(p)
 
-                    if (isRed || isDark) {
-                        if (isRed) redCount++ else darkCount++
-                        if (x < minX) minX = x
-                        if (x > maxX) maxX = x
-                        if (y < minY) minY = y
-                        if (y > maxY) maxY = y
-                        suitPoints.add(x to y)
+                        val isRed = r > 180 && g < 110 && b < 130
+                        val isDark = r < 70 && g < 85 && b < 95
+
+                        if (isRed || isDark) {
+                            if (isRed) redCount++ else darkCount++
+                            if (x < minX) minX = x
+                            if (x > maxX) maxX = x
+                            if (y < minY) minY = y
+                            if (y > maxY) maxY = y
+                            suitPoints.add(x to y)
+                        }
                     }
                 }
-            }
 
-            if (suitPoints.size < 15) return null
-            val isRedSuit = redCount > darkCount
-            val w = (maxX - minX).coerceAtLeast(1)
-            val h = (maxY - minY).coerceAtLeast(1)
+                if (suitPoints.size < 15) return null
+                val isRedSuit = redCount > darkCount
+                val w = (maxX - minX).coerceAtLeast(1)
+                val h = (maxY - minY).coerceAtLeast(1)
 
-            val topThirdY = minY + (h * 0.25f).toInt()
-            val midX = minX + w / 2
-            var topCenterFilled = 0
-            var topTotal = 0
-            var bottomWidth = 0
-            val bottomY = minY + (h * 0.78f).toInt()
+                val topThirdY = minY + (h * 0.25f).toInt()
+                val midX = minX + w / 2
+                var topCenterFilled = 0
+                var topTotal = 0
+                var bottomWidth = 0
+                val bottomY = minY + (h * 0.78f).toInt()
 
-            for ((x, y) in suitPoints) {
-                if (y in minY..topThirdY) {
-                    topTotal++
-                    if (kotlin.math.abs(x - midX) <= w * 0.12f) topCenterFilled++
+                for ((x, y) in suitPoints) {
+                    if (y in minY..topThirdY) {
+                        topTotal++
+                        if (kotlin.math.abs(x - midX) <= w * 0.12f) topCenterFilled++
+                    }
+                    if (kotlin.math.abs(y - bottomY) <= 4) {
+                        bottomWidth++
+                    }
                 }
-                if (kotlin.math.abs(y - bottomY) <= 4) {
-                    bottomWidth++
-                }
-            }
 
-            return if (isRedSuit) {
-                val topCenterRatio = if (topTotal > 0) topCenterFilled.toFloat() / topTotal else 0.5f
-                if (topCenterRatio < 0.22f) 'H' else 'D'
-            } else {
-                if (bottomWidth > w * 0.35f) 'S' else 'C'
+                return if (isRedSuit) {
+                    val topCenterRatio = if (topTotal > 0) topCenterFilled.toFloat() / topTotal else 0.5f
+                    if (topCenterRatio < 0.22f) 'H' else 'D'
+                } else {
+                    if (bottomWidth > w * 0.35f) 'S' else 'C'
+                }
             }
         }
     }
@@ -129,7 +135,6 @@ class ScreenCaptureService : Service() {
             val mpManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             mediaProjection = mpManager.getMediaProjection(resultCode, data)
 
-            // REQUIRED on Android 14+: register callback before createVirtualDisplay()
             mediaProjection?.registerCallback(object : MediaProjection.Callback() {
                 override fun onStop() {
                     super.onStop()
@@ -201,6 +206,14 @@ class ScreenCaptureService : Service() {
         isCapturing = true
         imageReader?.setOnImageAvailableListener({ reader ->
             val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
+            val now = System.currentTimeMillis()
+            // Throttle to ~2 frames per second to prevent RAM spikes and crashes
+            if (now - lastFrameTime < 500L) {
+                image.close()
+                return@setOnImageAvailableListener
+            }
+            lastFrameTime = now
+
             try {
                 val plane = image.planes[0]
                 val buffer = plane.buffer
@@ -208,14 +221,23 @@ class ScreenCaptureService : Service() {
                 val rowStride = plane.rowStride
                 val rowPadding = rowStride - pixelStride * width
 
-                val bmp = Bitmap.createBitmap(
+                val tempBmp = Bitmap.createBitmap(
                     width + rowPadding / pixelStride,
                     height,
                     Bitmap.Config.ARGB_8888
                 )
-                bmp.copyPixelsFromBuffer(buffer)
-                latestBitmap = Bitmap.createBitmap(bmp, 0, 0, width, height)
-            } catch (_: Exception) {
+                tempBmp.copyPixelsFromBuffer(buffer)
+                val cropped = Bitmap.createBitmap(tempBmp, 0, 0, width, height)
+                tempBmp.recycle()
+
+                synchronized(bitmapLock) {
+                    val old = latestBitmap
+                    latestBitmap = cropped
+                    if (old != null && old != cropped && !old.isRecycled) {
+                        old.recycle()
+                    }
+                }
+            } catch (_: Throwable) {
             } finally {
                 image.close()
             }
@@ -227,7 +249,10 @@ class ScreenCaptureService : Service() {
         virtualDisplay?.release()
         imageReader?.close()
         mediaProjection?.stop()
-        latestBitmap = null
+        synchronized(bitmapLock) {
+            latestBitmap?.recycle()
+            latestBitmap = null
+        }
         super.onDestroy()
     }
 }
