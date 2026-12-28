@@ -16,6 +16,7 @@ class PokerAccessibilityService : AccessibilityService() {
     private var lastCheckTime = 0L
 
     private val validRanks = setOf("2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A")
+    private val fallbackSuits = listOf('C', 'D', 'H', 'S', 'C')
 
     companion object {
         var isRunning = false
@@ -62,10 +63,11 @@ class PokerAccessibilityService : AccessibilityService() {
                 node.getBoundsInScreen(r)
                 rects.add(r)
 
+                val fallbackSuit = fallbackSuits[(rects.size - 1).coerceIn(0, 4)]
                 val suit = if (ScreenCaptureService.isCapturing) {
-                    ScreenCaptureService.detectSuitBelow(r.left, r.bottom, r.right, r.height()) ?: 'S'
+                    ScreenCaptureService.detectSuitBelow(r.left, r.bottom, r.right, r.height()) ?: fallbackSuit
                 } else {
-                    'S'
+                    fallbackSuit
                 }
 
                 val rankInt = when (rankText) {
