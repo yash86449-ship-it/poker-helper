@@ -7,6 +7,7 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -40,10 +41,6 @@ class ScreenCaptureService : Service() {
         @Volatile
         var isCapturing: Boolean = false
 
-        /**
-         * Inspects a small region below a card's rank bounds to classify the suit:
-         * 'H' (Heart), 'D' (Diamond), 'S' (Spade), or 'C' (Club).
-         */
         fun detectSuitBelow(left: Int, bottom: Int, right: Int, cardHeight: Int): Char? {
             val bmp = latestBitmap ?: return null
             val cx = ((left + right) / 2).coerceIn(0, bmp.width - 1)
@@ -88,7 +85,6 @@ class ScreenCaptureService : Service() {
             val w = (maxX - minX).coerceAtLeast(1)
             val h = (maxY - minY).coerceAtLeast(1)
 
-            // Sample top-center vs upper-left/right to distinguish Heart vs Diamond and Spade vs Club
             val topThirdY = minY + (h * 0.25f).toInt()
             val midX = minX + w / 2
             var topCenterFilled = 0
@@ -107,11 +103,9 @@ class ScreenCaptureService : Service() {
             }
 
             return if (isRedSuit) {
-                // Heart has a dip at top-center; Diamond is solid/pointed at top-center
                 val topCenterRatio = if (topTotal > 0) topCenterFilled.toFloat() / topTotal else 0.5f
                 if (topCenterRatio < 0.22f) 'H' else 'D'
             } else {
-                // Spade is wider in the middle-bottom; Club has a narrower stem above a small base
                 if (bottomWidth > w * 0.35f) 'S' else 'C'
             }
         }
@@ -134,6 +128,16 @@ class ScreenCaptureService : Service() {
         if (resultCode == Activity.RESULT_OK && data != null) {
             val mpManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             mediaProjection = mpManager.getMediaProjection(resultCode, data)
+
+            // REQUIRED on Android 14+: register callback before createVirtualDisplay()
+            mediaProjection?.registerCallback(object : MediaProjection.Callback() {
+                override fun onStop() {
+                    super.onStop()
+                    isCapturing = false
+                    stopSelf()
+                }
+            }, handler)
+
             startCapture()
         } else {
             stopSelf()
@@ -165,7 +169,16 @@ class ScreenCaptureService : Service() {
                 .setSmallIcon(android.R.drawable.ic_menu_view)
                 .build()
         }
-        startForeground(101, notification)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                101,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            )
+        } else {
+            startForeground(101, notification)
+        }
     }
 
     private fun startCapture() {
