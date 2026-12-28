@@ -1,0 +1,220 @@
+package com.example.pokerhelper
+
+import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.ImageReader
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.util.DisplayMetrics
+import android.view.WindowManager
+
+class ScreenCaptureService : Service() {
+
+    private var mediaProjection: MediaProjection? = null
+    private var virtualDisplay: VirtualDisplay? = null
+    private var imageReader: ImageReader? = null
+    private val handler = Handler(Looper.getMainLooper())
+
+    companion object {
+        const val EXTRA_RESULT_CODE = "result_code"
+        const val EXTRA_DATA = "data"
+        private const val CHANNEL_ID = "poker_capture_channel"
+
+        @Volatile
+        var latestBitmap: Bitmap? = null
+
+        @Volatile
+        var isCapturing: Boolean = false
+
+        /**
+         * Inspects a small region below a card's rank bounds to classify the suit:
+         * 'H' (Heart), 'D' (Diamond), 'S' (Spade), or 'C' (Club).
+         */
+        fun detectSuitBelow(left: Int, bottom: Int, right: Int, cardHeight: Int): Char? {
+            val bmp = latestBitmap ?: return null
+            val cx = ((left + right) / 2).coerceIn(0, bmp.width - 1)
+            val startY = (bottom + 4).coerceIn(0, bmp.height - 1)
+            val endY = (bottom + (cardHeight * 1.4f).toInt()).coerceIn(startY + 1, bmp.height - 1)
+            val halfW = ((right - left) * 0.7f).toInt().coerceAtLeast(12)
+            val startX = (cx - halfW).coerceIn(0, bmp.width - 1)
+            val endX = (cx + halfW).coerceIn(startX + 1, bmp.width - 1)
+
+            var redCount = 0
+            var darkCount = 0
+            var minX = endX
+            var maxX = startX
+            var minY = endY
+            var maxY = startY
+
+            val suitPoints = mutableListOf<Pair<Int, Int>>()
+
+            for (y in startY until endY step 2) {
+                for (x in startX until endX step 2) {
+                    val p = bmp.getPixel(x, y)
+                    val r = Color.red(p)
+                    val g = Color.green(p)
+                    val b = Color.blue(p)
+
+                    val isRed = r > 180 && g < 110 && b < 130
+                    val isDark = r < 70 && g < 85 && b < 95
+
+                    if (isRed || isDark) {
+                        if (isRed) redCount++ else darkCount++
+                        if (x < minX) minX = x
+                        if (x > maxX) maxX = x
+                        if (y < minY) minY = y
+                        if (y > maxY) maxY = y
+                        suitPoints.add(x to y)
+                    }
+                }
+            }
+
+            if (suitPoints.size < 15) return null
+            val isRedSuit = redCount > darkCount
+            val w = (maxX - minX).coerceAtLeast(1)
+            val h = (maxY - minY).coerceAtLeast(1)
+
+            // Sample top-center vs upper-left/right to distinguish Heart vs Diamond and Spade vs Club
+            val topThirdY = minY + (h * 0.25f).toInt()
+            val midX = minX + w / 2
+            var topCenterFilled = 0
+            var topTotal = 0
+            var bottomWidth = 0
+            val bottomY = minY + (h * 0.78f).toInt()
+
+            for ((x, y) in suitPoints) {
+                if (y in minY..topThirdY) {
+                    topTotal++
+                    if (kotlin.math.abs(x - midX) <= w * 0.12f) topCenterFilled++
+                }
+                if (kotlin.math.abs(y - bottomY) <= 4) {
+                    bottomWidth++
+                }
+            }
+
+            return if (isRedSuit) {
+                // Heart has a dip at top-center; Diamond is solid/pointed at top-center
+                val topCenterRatio = if (topTotal > 0) topCenterFilled.toFloat() / topTotal else 0.5f
+                if (topCenterRatio < 0.22f) 'H' else 'D'
+            } else {
+                // Spade is wider in the middle-bottom; Club has a narrower stem above a small base
+                if (bottomWidth > w * 0.35f) 'S' else 'C'
+            }
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startForegroundNotification()
+
+        val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
+            ?: Activity.RESULT_CANCELED
+        val data = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent?.getParcelableExtra(EXTRA_DATA, Intent::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent?.getParcelableExtra(EXTRA_DATA)
+        }
+
+        if (resultCode == Activity.RESULT_OK && data != null) {
+            val mpManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            mediaProjection = mpManager.getMediaProjection(resultCode, data)
+            startCapture()
+        } else {
+            stopSelf()
+        }
+
+        return START_NOT_STICKY
+    }
+
+    private fun startForegroundNotification() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "Poker Screen Capture",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            val nm = getSystemService(NotificationManager::class.java)
+            nm.createNotificationChannel(channel)
+        }
+        val notification = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CHANNEL_ID)
+                .setContentTitle("Poker Helper Active")
+                .setContentText("Reading card suits on screen...")
+                .setSmallIcon(android.R.drawable.ic_menu_view)
+                .build()
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+                .setContentTitle("Poker Helper Active")
+                .setSmallIcon(android.R.drawable.ic_menu_view)
+                .build()
+        }
+        startForeground(101, notification)
+    }
+
+    private fun startCapture() {
+        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val metrics = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        wm.defaultDisplay.getRealMetrics(metrics)
+        val width = metrics.widthPixels
+        val height = metrics.heightPixels
+        val density = metrics.densityDpi
+
+        imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+        virtualDisplay = mediaProjection?.createVirtualDisplay(
+            "PokerCapture",
+            width, height, density,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+            imageReader?.surface, null, handler
+        )
+
+        isCapturing = true
+        imageReader?.setOnImageAvailableListener({ reader ->
+            val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
+            try {
+                val plane = image.planes[0]
+                val buffer = plane.buffer
+                val pixelStride = plane.pixelStride
+                val rowStride = plane.rowStride
+                val rowPadding = rowStride - pixelStride * width
+
+                val bmp = Bitmap.createBitmap(
+                    width + rowPadding / pixelStride,
+                    height,
+                    Bitmap.Config.ARGB_8888
+                )
+                bmp.copyPixelsFromBuffer(buffer)
+                latestBitmap = Bitmap.createBitmap(bmp, 0, 0, width, height)
+            } catch (_: Exception) {
+            } finally {
+                image.close()
+            }
+        }, handler)
+    }
+
+    override fun onDestroy() {
+        isCapturing = false
+        virtualDisplay?.release()
+        imageReader?.close()
+        mediaProjection?.stop()
+        latestBitmap = null
+        super.onDestroy()
+    }
+}
