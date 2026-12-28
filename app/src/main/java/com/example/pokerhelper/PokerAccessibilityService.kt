@@ -12,7 +12,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 class PokerAccessibilityService : AccessibilityService() {
 
     private val handler = Handler(Looper.getMainLooper())
-    private var lastSignature = ""
+    private var lastDumpTime = 0L
 
     companion object {
         var isRunning = false
@@ -29,29 +29,34 @@ class PokerAccessibilityService : AccessibilityService() {
         if (!isRunning || event == null) return
         val root = rootInActiveWindow ?: return
 
-        val cardNodes = mutableListOf<Pair<Card, AccessibilityNodeInfo>>()
-        for (i in 0..4) {
-            val found = root.findAccessibilityNodeInfosByViewId("$packageName:id/card$i")
-            val node = found?.firstOrNull() ?: return
-            val text = node.text?.toString() ?: return
-            val card = Card.parse(text) ?: return
-            cardNodes.add(card to node)
+        // Skip logging inside our own helper app so the log stays clean
+        val activePkg = root.packageName?.toString() ?: ""
+        if (activePkg == packageName) return
+
+        // Throttle dumps to once every 2 seconds
+        val now = System.currentTimeMillis()
+        if (now - lastDumpTime < 2000L) return
+        lastDumpTime = now
+
+        val foundTexts = mutableListOf<String>()
+        collectNodes(root, foundTexts)
+
+        if (foundTexts.isNotEmpty()) {
+            val preview = foundTexts.take(40).joinToString(" | ")
+            onLog?.invoke("[$activePkg]: $preview")
+        } else {
+            onLog?.invoke("[$activePkg]: No readable text nodes found.")
         }
+    }
 
-        val signature = cardNodes.joinToString("-") { "${it.first.rank}${it.first.suit}" }
-        if (signature == lastSignature) return
-        lastSignature = signature
-
-        val holds = PokerEngine.getOptimalHolds(cardNodes.map { it.first })
-        onLog?.invoke("Hand: $signature | Holding slots: $holds")
-
-        holds.forEachIndexed { idx, slot ->
-            val node = cardNodes[slot].second
-            val rect = Rect()
-            node.getBoundsInScreen(rect)
-            handler.postDelayed({
-                tapAt(rect.exactCenterX(), rect.exactCenterY())
-            }, (idx + 1) * tapDelayMs)
+    private fun collectNodes(node: AccessibilityNodeInfo?, out: MutableList<String>) {
+        if (node == null) return
+        val t = node.text?.toString()?.trim()
+        val d = node.contentDescription?.toString()?.trim()
+        if (!t.isNullOrEmpty()) out.add(t)
+        if (!d.isNullOrEmpty() && d != t) out.add("desc:$d")
+        for (i in 0 until node.childCount) {
+            collectNodes(node.getChild(i), out)
         }
     }
 
