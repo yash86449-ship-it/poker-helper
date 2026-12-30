@@ -79,7 +79,6 @@ class ScreenCaptureService : Service() {
                 var maxX = Int.MIN_VALUE
                 var minY = Int.MAX_VALUE
                 var maxY = Int.MIN_VALUE
-                val suitPoints = ArrayList<IntArray>()
 
                 for (y in iconTop until iconBottom) {
                     for (x in iconLeft until iconRight) {
@@ -97,50 +96,48 @@ class ScreenCaptureService : Service() {
                             if (x > maxX) maxX = x
                             if (y < minY) minY = y
                             if (y > maxY) maxY = y
-                            suitPoints.add(intArrayOf(x, y))
                         }
                     }
                 }
 
-                if (suitPoints.size < 12) {
+                if (minX == Int.MAX_VALUE || maxX <= minX || maxY <= minY) {
                     return if (isRedSuit) 'H' else 'S'
                 }
 
                 val w = (maxX - minX).coerceAtLeast(1)
                 val h = (maxY - minY).coerceAtLeast(1)
 
-                val topY = minY + (h * 0.25f).toInt()
-                val midYStart = minY + (h * 0.40f).toInt()
-                val midYEnd = minY + (h * 0.60f).toInt()
-
-                var topMinX = Int.MAX_VALUE
-                var topMaxX = Int.MIN_VALUE
-                var midMinX = Int.MAX_VALUE
-                var midMaxX = Int.MIN_VALUE
-
-                for (pt in suitPoints) {
-                    val x = pt[0]
-                    val y = pt[1]
-                    if (y <= topY) {
-                        if (x < topMinX) topMinX = x
-                        if (x > topMaxX) topMaxX = x
+                // Helper to count filled pixels on a single horizontal row
+                fun rowFillCount(rowY: Int): Int {
+                    val y = rowY.coerceIn(0, bmp.height - 1)
+                    var count = 0
+                    for (x in minX..maxX) {
+                        val p = bmp.getPixel(x, y)
+                        val r = Color.red(p)
+                        val g = Color.green(p)
+                        val b = Color.blue(p)
+                        val matches = if (isRedSuit) {
+                            r > 155 && (r - g) > 55 && (r - b) > 40
+                        } else {
+                            r < 85 && g < 90 && b < 100
+                        }
+                        if (matches) count++
                     }
-                    if (y in midYStart..midYEnd) {
-                        if (x < midMinX) midMinX = x
-                        if (x > midMaxX) midMaxX = x
-                    }
+                    return count
                 }
 
-                val topWidth = if (topMaxX >= topMinX) (topMaxX - topMinX).toFloat() else 0f
-                val midWidth = if (midMaxX >= midMinX) (midMaxX - midMinX).toFloat() else w.toFloat()
-                val topToMidRatio = if (midWidth > 0f) topWidth / midWidth else 0f
+                // Sample thin slices at 15% (top), 50% (middle), and 82% (bottom)
+                val topRowFill = rowFillCount(minY + (h * 0.15f).toInt()).toFloat() / w.toFloat()
+                val midRowFill = rowFillCount(minY + (h * 0.50f).toInt()).toFloat() / w.toFloat()
+                val botRowFill = rowFillCount(minY + (h * 0.82f).toInt()).toFloat() / w.toFloat()
 
                 return if (isRedSuit) {
-                    // Heart is wide at the top (two lobes); Diamond comes to a sharp point at the top
-                    if (topToMidRatio >= 0.85f) 'H' else 'D'
+                    // At 15% down: Heart is wide (> 0.55 of full width); Diamond is a sharp point (< 0.45)
+                    if (topRowFill >= 0.48f) 'H' else 'D'
                 } else {
-                    // Club has a rounded wide top lobe; Spade comes to a sharp point at the top
-                    if (topToMidRatio >= 0.78f) 'C' else 'S'
+                    // At 15% down: Club's rounded top lobe is noticeably wider than Spade's sharp point
+                    // Also Club has a wider base/stem ratio at 82% down
+                    if (topRowFill >= 0.40f || (botRowFill >= 0.35f && midRowFill < 0.78f)) 'C' else 'S'
                 }
             }
         }
@@ -284,4 +281,3 @@ class ScreenCaptureService : Service() {
         super.onDestroy()
     }
 }
-
