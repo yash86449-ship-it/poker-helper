@@ -110,7 +110,7 @@ class PokerAccessibilityService : AccessibilityService() {
             holds.forEachIndexed { idx, slot ->
                 val r = tapRects[slot]
                 val tapX = r.exactCenterX()
-                val tapY = (r.bottom + r.height() * 1.2f).coerceAtMost(r.bottom + 120f)
+                val tapY = r.exactCenterY()
                 handler.postDelayed({
                     tapAt(tapX, tapY)
                 }, (idx + 1) * tapDelayMs)
