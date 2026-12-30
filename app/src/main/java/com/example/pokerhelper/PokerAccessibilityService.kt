@@ -29,6 +29,14 @@ class PokerAccessibilityService : AccessibilityService() {
         onLog?.invoke("Accessibility service connected.")
     }
 
+    private fun nodeLabel(node: AccessibilityNodeInfo): String? {
+        val t = node.text?.toString()?.trim()?.uppercase()
+        if (!t.isNullOrEmpty()) return t
+        val cd = node.contentDescription?.toString()?.trim()?.uppercase()
+        if (!cd.isNullOrEmpty()) return cd
+        return null
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (!isRunning || event == null) return
         try {
@@ -43,42 +51,58 @@ class PokerAccessibilityService : AccessibilityService() {
             val flatNodes = mutableListOf<AccessibilityNodeInfo>()
             collectAllNodes(root, flatNodes)
 
-            // 1. Find the 5 HOLD buttons and sort left-to-right
+            // 1. Find HOLD buttons using both text and contentDescription
             val holdPairs = flatNodes.filter {
-                it.text?.toString()?.trim()?.uppercase() == "HOLD"
+                val label = nodeLabel(it)
+                label == "HOLD" || label?.contains("HOLD") == true
             }.map { node ->
                 val r = Rect()
                 node.getBoundsInScreen(r)
                 node to r
-            }.sortedBy { it.second.centerX() }
+            }.filter { (_, r) -> r.width() > 0 && r.height() > 0 }
+             .sortedBy { it.second.centerX() }
 
-            if (holdPairs.size != 5) return
+            if (holdPairs.size < 5) {
+                onLog?.invoke("DEBUG: Found ${holdPairs.size} HOLD buttons (need 5)")
+                return
+            }
+            val fiveHolds = holdPairs.take(5)
 
             // 2. Collect all valid rank nodes with their screen bounds
-            val rankPairs = flatNodes.filter {
-                val t = it.text?.toString()?.trim()?.uppercase()
-                t != null && t in validRanks
-            }.map { node ->
-                val r = Rect()
-                node.getBoundsInScreen(r)
-                Triple(node.text.toString().trim().uppercase(), node, r)
+            val rankPairs = flatNodes.mapNotNull { node ->
+                val label = nodeLabel(node)
+                if (label != null && label in validRanks) {
+                    val r = Rect()
+                    node.getBoundsInScreen(r)
+                    if (r.width() > 0 && r.height() > 0) Triple(label, node, r) else null
+                } else null
             }
 
-            // 3. Match each HOLD button to the closest rank directly above it
+            if (rankPairs.size < 5) {
+                onLog?.invoke("DEBUG: Found ${rankPairs.size} rank nodes (need 5)")
+                return
+            }
+
+            // 3. Match each HOLD button to the closest rank above it
             val cards = mutableListOf<Card>()
             val holdRects = mutableListOf<Rect>()
 
-            for ((idx, holdPair) in holdPairs.withIndex()) {
+            for ((idx, holdPair) in fiveHolds.withIndex()) {
                 val hRect = holdPair.second
                 holdRects.add(hRect)
 
                 val matched = rankPairs
-                    .filter { (_, _, rRect) ->
-                        rRect.bottom <= hRect.top &&
-                        kotlin.math.abs(rRect.centerX() - hRect.centerX()) < hRect.width()
+                    .filter { (_, _, rRect) -> rRect.centerY() < hRect.centerY() }
+                    .minByOrNull { (_, _, rRect) ->
+                        val dx = kotlin.math.abs(rRect.centerX() - hRect.centerX())
+                        val dy = hRect.top - rRect.bottom
+                        dx * 3 + kotlin.math.max(0, dy)
                     }
-                    .minByOrNull { (_, _, rRect) -> hRect.top - rRect.bottom }
-                    ?: return
+
+                if (matched == null) {
+                    onLog?.invoke("DEBUG: No rank matched for slot $idx")
+                    return
+                }
 
                 val rankText = matched.first
                 val rRect = matched.third
