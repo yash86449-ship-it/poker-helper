@@ -43,31 +43,51 @@ class PokerAccessibilityService : AccessibilityService() {
             val flatNodes = mutableListOf<AccessibilityNodeInfo>()
             collectAllNodes(root, flatNodes)
 
-            val rankNodes = flatNodes.filter {
-                val t = it.text?.toString()?.trim()?.uppercase()
-                t != null && t in validRanks
-            }
-            val holdNodes = flatNodes.filter {
+            // 1. Find the 5 HOLD buttons and sort left-to-right
+            val holdPairs = flatNodes.filter {
                 it.text?.toString()?.trim()?.uppercase() == "HOLD"
-            }
-
-            if (rankNodes.size < 5) return
-
-            val handRankNodes = rankNodes.takeLast(5)
-            val cards = mutableListOf<Card>()
-            val rects = mutableListOf<Rect>()
-
-            for (node in handRankNodes) {
-                val rankText = node.text?.toString()?.trim()?.uppercase() ?: return
+            }.map { node ->
                 val r = Rect()
                 node.getBoundsInScreen(r)
-                rects.add(r)
+                node to r
+            }.sortedBy { it.second.centerX() }
 
-                val fallbackSuit = fallbackSuits[(rects.size - 1).coerceIn(0, 4)]
+            if (holdPairs.size != 5) return
+
+            // 2. Collect all valid rank nodes with their screen bounds
+            val rankPairs = flatNodes.filter {
+                val t = it.text?.toString()?.trim()?.uppercase()
+                t != null && t in validRanks
+            }.map { node ->
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                Triple(node.text.toString().trim().uppercase(), node, r)
+            }
+
+            // 3. Match each HOLD button to the closest rank directly above it
+            val cards = mutableListOf<Card>()
+            val holdRects = mutableListOf<Rect>()
+
+            for ((idx, holdPair) in holdPairs.withIndex()) {
+                val hRect = holdPair.second
+                holdRects.add(hRect)
+
+                val matched = rankPairs
+                    .filter { (_, _, rRect) ->
+                        rRect.bottom <= hRect.top &&
+                        kotlin.math.abs(rRect.centerX() - hRect.centerX()) < hRect.width()
+                    }
+                    .minByOrNull { (_, _, rRect) -> hRect.top - rRect.bottom }
+                    ?: return
+
+                val rankText = matched.first
+                val rRect = matched.third
+
                 val suit = if (ScreenCaptureService.isCapturing) {
-                    ScreenCaptureService.detectSuitBelow(r.left, r.bottom, r.right, r.height()) ?: fallbackSuit
+                    ScreenCaptureService.detectSuitBelow(rRect.left, rRect.bottom, rRect.right, rRect.height())
+                        ?: fallbackSuits[idx]
                 } else {
-                    fallbackSuit
+                    fallbackSuits[idx]
                 }
 
                 val rankInt = when (rankText) {
@@ -88,13 +108,7 @@ class PokerAccessibilityService : AccessibilityService() {
             onLog?.invoke("[$suitStatus] Hand: $signature | Hold slots: $holds")
 
             holds.forEachIndexed { idx, slot ->
-                val targetRect = if (holdNodes.size == 5) {
-                    val hr = Rect()
-                    holdNodes[slot].getBoundsInScreen(hr)
-                    hr
-                } else {
-                    rects[slot]
-                }
+                val targetRect = holdRects[slot]
                 handler.postDelayed({
                     tapAt(targetRect.exactCenterX(), targetRect.exactCenterY())
                 }, (idx + 1) * tapDelayMs)
