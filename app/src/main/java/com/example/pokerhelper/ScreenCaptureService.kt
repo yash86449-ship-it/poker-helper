@@ -71,35 +71,51 @@ class ScreenCaptureService : Service() {
                 }
                 val isRedSuit = redCount >= 4
 
-                // Step 2: Scan the suit icon directly below the rank
+                // Step 2: Find the WHITE card interior just below the rank text,
+                // then scan ONLY the suit icon inside that white area (avoids dark page background!)
                 val rankHeight = (bottom - top).coerceAtLeast(16)
-                val iconTop = (bottom + 4).coerceIn(0, bmp.height - 1)
-                val iconBottom = (bottom + (rankHeight * 1.45f).toInt()).coerceIn(iconTop + 1, bmp.height)
-                val iconLeft = (left - 6).coerceIn(0, bmp.width - 1)
-                val iconRight = (right + 6).coerceIn(iconLeft + 1, bmp.width)
+                val rankWidth = (right - left).coerceAtLeast(16)
+                val scanLeft = (left - 2).coerceIn(0, bmp.width - 1)
+                val scanRight = (right + 2).coerceIn(scanLeft + 1, bmp.width)
+                val scanTop = (bottom - (rankHeight * 0.05f).toInt()).coerceIn(0, bmp.height - 1)
+                val scanBottom = (bottom + (rankHeight * 1.15f).toInt()).coerceIn(scanTop + 1, bmp.height)
 
-                var minX = Int.MAX_VALUE
-                var maxX = Int.MIN_VALUE
+                fun isSuitColor(p: Int): Boolean {
+                    val r = Color.red(p)
+                    val g = Color.green(p)
+                    val b = Color.blue(p)
+                    return if (isRedSuit) {
+                        r > 155 && (r - g) > 55 && (r - b) > 40
+                    } else {
+                        r < 75 && g < 80 && b < 90
+                    }
+                }
+
+                // First find the vertical range of the suit icon by counting matching pixels per row
+                // Only accept rows that are NOT solid dark background (must be < 85% of scan width)
+                val scanW = (scanRight - scanLeft).coerceAtLeast(1)
                 var minY = Int.MAX_VALUE
                 var maxY = Int.MIN_VALUE
+                var minX = Int.MAX_VALUE
+                var maxX = Int.MIN_VALUE
 
-                for (y in iconTop until iconBottom) {
-                    for (x in iconLeft until iconRight) {
-                        val p = bmp.getPixel(x, y)
-                        val r = Color.red(p)
-                        val g = Color.green(p)
-                        val b = Color.blue(p)
-                        val matches = if (isRedSuit) {
-                            r > 155 && (r - g) > 55 && (r - b) > 40
-                        } else {
-                            r < 85 && g < 90 && b < 100
+                for (y in scanTop until scanBottom) {
+                    var rowCount = 0
+                    var rowMinX = Int.MAX_VALUE
+                    var rowMaxX = Int.MIN_VALUE
+                    for (x in scanLeft until scanRight) {
+                        if (isSuitColor(bmp.getPixel(x, y))) {
+                            rowCount++
+                            if (x < rowMinX) rowMinX = x
+                            if (x > rowMaxX) rowMaxX = x
                         }
-                        if (matches) {
-                            if (x < minX) minX = x
-                            if (x > maxX) maxX = x
-                            if (y < minY) minY = y
-                            if (y > maxY) maxY = y
-                        }
+                    }
+                    // Ignore empty rows and solid dark background/border rows
+                    if (rowCount >= 2 && rowCount < (scanW * 0.85f).toInt()) {
+                        if (y < minY) minY = y
+                        if (y > maxY) maxY = y
+                        if (rowMinX < minX) minX = rowMinX
+                        if (rowMaxX > maxX) maxX = rowMaxX
                     }
                 }
 
@@ -108,37 +124,30 @@ class ScreenCaptureService : Service() {
                     return if (isRedSuit) 'H' else 'S'
                 }
 
-                val w = (maxX - minX).coerceAtLeast(1)
-                val h = (maxY - minY).coerceAtLeast(1)
+                val w = (maxX - minX + 1).coerceAtLeast(1)
+                val h = (maxY - minY + 1).coerceAtLeast(1)
 
-                fun rowFillCount(rowY: Int): Int {
-                    val y = rowY.coerceIn(0, bmp.height - 1)
+                fun rowFillRatio(yNorm: Float): Float {
+                    val y = (minY + (h * yNorm).toInt()).coerceIn(0, bmp.height - 1)
                     var count = 0
                     for (x in minX..maxX) {
-                        val p = bmp.getPixel(x, y)
-                        val r = Color.red(p)
-                        val g = Color.green(p)
-                        val b = Color.blue(p)
-                        val matches = if (isRedSuit) {
-                            r > 155 && (r - g) > 55 && (r - b) > 40
-                        } else {
-                            r < 85 && g < 90 && b < 100
-                        }
-                        if (matches) count++
+                        if (isSuitColor(bmp.getPixel(x, y))) count++
                     }
-                    return count
+                    return count.toFloat() / w.toFloat()
                 }
 
-                val topRowFill = rowFillCount(minY + (h * 0.15f).toInt()).toFloat() / w.toFloat()
-                val midRowFill = rowFillCount(minY + (h * 0.50f).toInt()).toFloat() / w.toFloat()
-                val botRowFill = rowFillCount(minY + (h * 0.82f).toInt()).toFloat() / w.toFloat()
+                val topFill = rowFillRatio(0.18f)
+                val midFill = rowFillRatio(0.50f)
+                val botFill = rowFillRatio(0.82f)
 
-                lastDebug = "t=${"%.2f".format(topRowFill)} m=${"%.2f".format(midRowFill)} b=${"%.2f".format(botRowFill)}"
+                lastDebug = "${w}x${h} t=${"%.2f".format(topFill)} m=${"%.2f".format(midFill)} b=${"%.2f".format(botFill)}"
 
                 return if (isRedSuit) {
-                    if (topRowFill >= 0.48f) 'H' else 'D'
+                    // Heart is wide at the top (two lobes); Diamond is a sharp narrow point
+                    if (topFill >= 0.48f) 'H' else 'D'
                 } else {
-                    if (topRowFill >= 0.40f || (botRowFill >= 0.35f && midRowFill < 0.78f)) 'C' else 'S'
+                    // Club has a rounded wide top lobe; Spade is a sharp narrow point
+                    if (topFill >= 0.42f || botFill >= 0.38f) 'C' else 'S'
                 }
             }
         }
