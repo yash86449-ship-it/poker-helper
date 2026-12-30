@@ -96,7 +96,8 @@ class ScreenCaptureService : Service() {
                 if (suitPoints.size < 10) return null
 
                 // Simple, clean priority: red suit always wins if we see red ink
-                val isRedSuit = redCount >= 12 && redCount * 3 >= darkCount
+                val isRedSuit = redCount >= 8
+                
 
                 val w = (maxX - minX).coerceAtLeast(1)
                 val h = (maxY - minY).coerceAtLeast(1)
