@@ -1,4 +1,4 @@
-package com.example.pokerhelper
+ package com.example.pokerhelper
 
 import android.app.Activity
 import android.app.Notification
@@ -43,87 +43,29 @@ class ScreenCaptureService : Service() {
         @Volatile
         var isCapturing: Boolean = false
 
-        fun detectSuitBelow(left: Int, bottom: Int, right: Int, cardHeight: Int): Char? {
+        fun detectSuitFromRankBox(left: Int, top: Int, right: Int, bottom: Int): Char? {
             synchronized(bitmapLock) {
                 val bmp = latestBitmap ?: return null
                 if (bmp.isRecycled) return null
 
-                // Tightly scan ONLY the white card face right below the rank text
-                val cx = ((left + right) / 2).coerceIn(0, bmp.width - 1)
-                val startY = (bottom + 4).coerceIn(0, bmp.height - 1)
-                val maxDrop = cardHeight.coerceIn(50, 120)
-                val endY = (bottom + maxDrop).coerceIn(0, bmp.height)
-                if (endY <= startY) return null
-
-                val halfW = ((right - left) * 0.45f).toInt().coerceIn(18, 45)
-                val startX = (cx - halfW).coerceIn(0, bmp.width - 1)
-                val endX = (cx + halfW).coerceIn(0, bmp.width)
-                if (endX <= startX) return null
+                val startX = left.coerceIn(0, bmp.width - 1)
+                val endX = right.coerceIn(0, bmp.width)
+                val startY = top.coerceIn(0, bmp.height - 1)
+                val endY = bottom.coerceIn(0, bmp.height)
 
                 var redCount = 0
-                var darkCount = 0
-                var minX = endX
-                var maxX = startX
-                var minY = endY
-                var maxY = startY
-
-                val suitPoints = mutableListOf<Pair<Int, Int>>()
-
                 for (y in startY until endY step 2) {
                     for (x in startX until endX step 2) {
                         val p = bmp.getPixel(x, y)
                         val r = Color.red(p)
                         val g = Color.green(p)
                         val b = Color.blue(p)
-
-                        // Stake white cards:
-                        // Red suit (Heart / Diamond) is bright pinkish-red
-                        val isRed = r > 150 && (r - g) > 50 && (r - b) > 30
-                        // Black suit (Spade / Club) is dark ink on white
-                        val isDark = r < 70 && g < 75 && b < 85
-
-                        if (isRed || isDark) {
-                            if (isRed) redCount++ else darkCount++
-                            if (x < minX) minX = x
-                            if (x > maxX) maxX = x
-                            if (y < minY) minY = y
-                            if (y > maxY) maxY = y
-                            suitPoints.add(x to y)
+                        if (r > 130 && (r - g) > 35 && (r - b) > 25) {
+                            redCount++
                         }
                     }
                 }
-
-                if (suitPoints.size < 10) return null
-
-                // Simple, clean priority: red suit always wins if we see red ink
-                val isRedSuit = redCount >= 8
-                
-
-                val w = (maxX - minX).coerceAtLeast(1)
-                val h = (maxY - minY).coerceAtLeast(1)
-                val topThirdY = minY + (h * 0.25f).toInt()
-                val midX = minX + w / 2
-                var topCenterFilled = 0
-                var topTotal = 0
-                var bottomWidth = 0
-                val bottomY = minY + (h * 0.78f).toInt()
-
-                for ((x, y) in suitPoints) {
-                    if (y in minY..topThirdY) {
-                        topTotal++
-                        if (kotlin.math.abs(x - midX) <= w * 0.12f) topCenterFilled++
-                    }
-                    if (kotlin.math.abs(y - bottomY) <= 4) {
-                        bottomWidth++
-                    }
-                }
-
-                return if (isRedSuit) {
-                    val topCenterRatio = if (topTotal > 0) topCenterFilled.toFloat() / topTotal else 0.5f
-                    if (topCenterRatio < 0.22f) 'H' else 'D'
-                } else {
-                    if (bottomWidth > w * 0.35f) 'S' else 'C'
-                }
+                return if (redCount >= 6) 'H' else 'S'
             }
         }
     }
