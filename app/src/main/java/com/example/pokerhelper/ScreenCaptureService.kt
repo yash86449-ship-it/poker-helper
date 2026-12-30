@@ -137,10 +137,10 @@ class ScreenCaptureService : Service() {
 
                 return if (isRedSuit) {
                     // Heart is wide at the top (two lobes); Diamond comes to a sharp point at the top
-                    if (topToMidRatio >= 0.72f) 'H' else 'D'
+                    if (topToMidRatio >= 0.85f) 'H' else 'D'
                 } else {
                     // Club has a rounded wide top lobe; Spade comes to a sharp point at the top
-                    if (topToMidRatio >= 0.58f) 'C' else 'S'
+                    if (topToMidRatio >= 0.78f) 'C' else 'S'
                 }
             }
         }
@@ -284,3 +284,4 @@ class ScreenCaptureService : Service() {
         super.onDestroy()
     }
 }
+
