@@ -2,12 +2,21 @@ package com.example.pokerhelper
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.graphics.Color
 import android.graphics.Path
+import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.TextView
+import kotlin.math.abs
 
 class PokerAccessibilityService : AccessibilityService() {
 
@@ -28,6 +37,11 @@ class PokerAccessibilityService : AccessibilityService() {
     private var lockedRoundRankSig = ""
     private var betAgainWaitStartedAt = 0L
     private var busySinceMs = 0L
+
+    // Floating ON/OFF overlay state
+    private var windowManager: WindowManager? = null
+    private var floatingView: TextView? = null
+    private var overlayParams: WindowManager.LayoutParams? = null
 
     private val validRanks = setOf("2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A")
     private val fallbackSuits = listOf('C', 'D', 'H', 'S', 'C')
@@ -52,8 +66,8 @@ class PokerAccessibilityService : AccessibilityService() {
             }
             try {
                 tick()
-            } catch (e: Throwable) {
-                onLog?.invoke("ERR: ${e.javaClass.simpleName}: ${e.message}")
+            } catch (_: Throwable) {
+                // Keep polling quietly without cluttering log
             } finally {
                 handler.postDelayed(this, POLL_INTERVAL_MS)
             }
@@ -62,12 +76,130 @@ class PokerAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        onLog?.invoke("Accessibility service connected (BET AGAIN Mode).")
+        showFloatingToggle()
         startPollingIfNeeded()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (isRunning) startPollingIfNeeded()
+    }
+
+    private fun showFloatingToggle() {
+        if (floatingView != null) {
+            updateFloatingToggleStyle()
+            return
+        }
+
+        val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        windowManager = wm
+
+        val tv = TextView(this).apply {
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(34, 18, 34, 18)
+            elevation = 10f
+        }
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = 24
+            y = 220
+        }
+
+        // Smooth drag + tap detection
+        var initialX = 0
+        var initialY = 0
+        var touchX = 0f
+        var touchY = 0f
+        var isDragging = false
+
+        tv.setOnTouchListener { _, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    initialX = params.x
+                    initialY = params.y
+                    touchX = event.rawX
+                    touchY = event.rawY
+                    isDragging = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (event.rawX - touchX).toInt()
+                    val dy = (event.rawY - touchY).toInt()
+                    if (abs(dx) > 10 || abs(dy) > 10) {
+                        isDragging = true
+                        params.x = initialX + dx
+                        params.y = initialY + dy
+                        wm.updateViewLayout(tv, params)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!isDragging) {
+                        toggleRunning()
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+
+        floatingView = tv
+        overlayParams = params
+        updateFloatingToggleStyle()
+
+        try {
+            wm.addView(tv, params)
+        } catch (_: Throwable) {
+            floatingView = null
+        }
+    }
+
+    private fun toggleRunning() {
+        isRunning = !isRunning
+        if (isRunning) {
+            enterPhase(Phase.WAIT_FOR_CARDS)
+            lockedRoundRankSig = ""
+            badFrameStreak = 0
+            resetStability()
+            startPollingIfNeeded()
+        } else {
+            isPolling = false
+            handler.removeCallbacksAndMessages(null)
+            enterPhase(Phase.WAIT_FOR_CARDS)
+            resetStability()
+        }
+        updateFloatingToggleStyle()
+    }
+
+    private fun updateFloatingToggleStyle() {
+        val tv = floatingView ?: return
+        val bg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 50f
+            setColor(if (isRunning) Color.parseColor("#E616A34A") else Color.parseColor("#E6DC2626"))
+            setStroke(3, Color.parseColor("#99FFFFFF"))
+        }
+        tv.background = bg
+        tv.text = if (isRunning) "● ON" else "● OFF"
+    }
+
+    private fun removeFloatingToggle() {
+        val view: View? = floatingView
+        if (view != null) {
+            try {
+                windowManager?.removeView(view)
+            } catch (_: Throwable) {
+            }
+            floatingView = null
+        }
     }
 
     private fun startPollingIfNeeded() {
@@ -112,6 +244,12 @@ class PokerAccessibilityService : AccessibilityService() {
     }
 
     private fun tick() {
+        // Keep floating pill synced if toggled from MainActivity
+        floatingView?.let {
+            val expected = if (isRunning) "● ON" else "● OFF"
+            if (it.text.toString() != expected) updateFloatingToggleStyle()
+        }
+
         val root = rootInActiveWindow ?: return
         val activePkg = root.packageName?.toString() ?: return
         if (activePkg == packageName) return
@@ -119,7 +257,6 @@ class PokerAccessibilityService : AccessibilityService() {
         // Watchdog: never let BUSY_ACTING freeze the app
         if (phase == Phase.BUSY_ACTING) {
             if (System.currentTimeMillis() - busySinceMs > BUSY_WATCHDOG_MS) {
-                onLog?.invoke("[AUTO] Watchdog reset")
                 enterPhase(Phase.WAIT_FOR_CARDS)
                 lockedRoundRankSig = ""
                 badFrameStreak = 0
@@ -131,13 +268,12 @@ class PokerAccessibilityService : AccessibilityService() {
         val flatNodes = mutableListOf<AccessibilityNodeInfo>()
         collectAllNodes(root, flatNodes)
 
-        // PHASE: WAIT_FOR_BET_AGAIN (no 1.2s blind wait — taps instantly when "BET AGAIN" appears)
+        // PHASE: WAIT_FOR_BET_AGAIN
         if (phase == Phase.WAIT_FOR_BET_AGAIN) {
             val elapsed = System.currentTimeMillis() - betAgainWaitStartedAt
             val betAgainRect = findButtonRect(flatNodes, "BET AGAIN")
 
             if (betAgainRect != null) {
-                onLog?.invoke("[AUTO] Tapping BET AGAIN -> next round")
                 tapAt(betAgainRect.exactCenterX(), betAgainRect.exactCenterY())
                 enterPhase(Phase.BUSY_ACTING)
                 handler.postDelayed({
@@ -147,7 +283,6 @@ class PokerAccessibilityService : AccessibilityService() {
                     resetStability()
                 }, 400L)
             } else if (elapsed > BET_AGAIN_TIMEOUT_MS) {
-                onLog?.invoke("[AUTO] BET AGAIN timeout, resetting")
                 enterPhase(Phase.WAIT_FOR_CARDS)
                 lockedRoundRankSig = ""
                 badFrameStreak = 0
@@ -188,7 +323,6 @@ class PokerAccessibilityService : AccessibilityService() {
 
         val tapRects = cardRow.map { Rect(it.third) }
         val cards = mutableListOf<Card>()
-        val debugList = mutableListOf<String>()
 
         for ((idx, rankText) in rankTexts.withIndex()) {
             val rRect = tapRects[idx]
@@ -220,8 +354,6 @@ class PokerAccessibilityService : AccessibilityService() {
                     return
                 }
             }
-
-            debugList.add("$rankText:$dbg")
 
             val rankInt = when (rankText) {
                 "2" -> 2; "3" -> 3; "4" -> 4; "5" -> 5; "6" -> 6
@@ -255,9 +387,8 @@ class PokerAccessibilityService : AccessibilityService() {
         enterPhase(Phase.BUSY_ACTING)
 
         val holds = PokerEngine.getOptimalHolds(cards)
-        val suitStatus = if (ScreenCaptureService.isCapturing) "FULL" else "RANK-ONLY"
-        onLog?.invoke("[$suitStatus] Hand: $fullSig | Hold: $holds")
-        onLog?.invoke("DBG: ${debugList.joinToString(" | ")}")
+        // Clean log: ONLY cards and chosen hold values
+        onLog?.invoke("Hand: $fullSig | Hold: $holds")
 
         // 1. Tap each held card
         holds.forEachIndexed { idx, slot ->
@@ -282,12 +413,10 @@ class PokerAccessibilityService : AccessibilityService() {
             }
 
             if (freshDealRect != null) {
-                onLog?.invoke("[AUTO] Tapping DEAL")
                 tapAt(freshDealRect.exactCenterX(), freshDealRect.exactCenterY())
                 betAgainWaitStartedAt = System.currentTimeMillis()
                 enterPhase(Phase.WAIT_FOR_BET_AGAIN)
             } else {
-                onLog?.invoke("[AUTO] DEAL button not found, resetting")
                 enterPhase(Phase.WAIT_FOR_CARDS)
             }
         }, dealDelay)
@@ -317,6 +446,7 @@ class PokerAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         isPolling = false
         handler.removeCallbacks(pollRunnable)
+        removeFloatingToggle()
         super.onDestroy()
     }
 }
