@@ -51,24 +51,7 @@ class PokerAccessibilityService : AccessibilityService() {
             val flatNodes = mutableListOf<AccessibilityNodeInfo>()
             collectAllNodes(root, flatNodes)
 
-            // 1. Find HOLD buttons using both text and contentDescription
-            val holdPairs = flatNodes.filter {
-                val label = nodeLabel(it)
-                label == "HOLD" || label?.contains("HOLD") == true
-            }.map { node ->
-                val r = Rect()
-                node.getBoundsInScreen(r)
-                node to r
-            }.filter { (_, r) -> r.width() > 0 && r.height() > 0 }
-             .sortedBy { it.second.centerX() }
-
-            if (holdPairs.size < 5) {
-                onLog?.invoke("DEBUG: Found ${holdPairs.size} HOLD buttons (need 5)")
-                return
-            }
-            val fiveHolds = holdPairs.take(5)
-
-            // 2. Collect all valid rank nodes with their screen bounds
+            // 1. Collect all valid rank nodes with screen bounds
             val rankPairs = flatNodes.mapNotNull { node ->
                 val label = nodeLabel(node)
                 if (label != null && label in validRanks) {
@@ -83,29 +66,21 @@ class PokerAccessibilityService : AccessibilityService() {
                 return
             }
 
-            // 3. Match each HOLD button to the closest rank above it
+            // 2. Group ranks that sit on the same horizontal row (the 5 playing cards)
+            val cardRow = rankPairs
+                .groupBy { it.third.centerY() / 120 }
+                .values
+                .firstOrNull { it.size == 5 }
+                ?.sortedBy { it.third.centerX() }
+                ?: rankPairs.takeLast(5).sortedBy { it.third.centerX() }
+
             val cards = mutableListOf<Card>()
-            val holdRects = mutableListOf<Rect>()
+            val tapRects = mutableListOf<Rect>()
 
-            for ((idx, holdPair) in fiveHolds.withIndex()) {
-                val hRect = holdPair.second
-                holdRects.add(hRect)
-
-                val matched = rankPairs
-                    .filter { (_, _, rRect) -> rRect.centerY() < hRect.centerY() }
-                    .minByOrNull { (_, _, rRect) ->
-                        val dx = kotlin.math.abs(rRect.centerX() - hRect.centerX())
-                        val dy = hRect.top - rRect.bottom
-                        dx * 3 + kotlin.math.max(0, dy)
-                    }
-
-                if (matched == null) {
-                    onLog?.invoke("DEBUG: No rank matched for slot $idx")
-                    return
-                }
-
-                val rankText = matched.first
-                val rRect = matched.third
+            for ((idx, triple) in cardRow.withIndex()) {
+                val rankText = triple.first
+                val rRect = triple.third
+                tapRects.add(rRect)
 
                 val suit = if (ScreenCaptureService.isCapturing) {
                     ScreenCaptureService.detectSuitBelow(rRect.left, rRect.bottom, rRect.right, rRect.height())
@@ -131,10 +106,13 @@ class PokerAccessibilityService : AccessibilityService() {
             val suitStatus = if (ScreenCaptureService.isCapturing) "FULL" else "RANK-ONLY"
             onLog?.invoke("[$suitStatus] Hand: $signature | Hold slots: $holds")
 
+            // Tap slightly below the rank (center of the card) to toggle Hold
             holds.forEachIndexed { idx, slot ->
-                val targetRect = holdRects[slot]
+                val r = tapRects[slot]
+                val tapX = r.exactCenterX()
+                val tapY = (r.bottom + r.height() * 1.2f).coerceAtMost(r.bottom + 120f)
                 handler.postDelayed({
-                    tapAt(targetRect.exactCenterX(), targetRect.exactCenterY())
+                    tapAt(tapX, tapY)
                 }, (idx + 1) * tapDelayMs)
             }
         } catch (e: Throwable) {
