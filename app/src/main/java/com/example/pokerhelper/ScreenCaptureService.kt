@@ -48,14 +48,15 @@ class ScreenCaptureService : Service() {
                 val bmp = latestBitmap ?: return null
                 if (bmp.isRecycled) return null
 
+                // Step 1: Pixel-accurate Red vs Black check on the rank text itself
                 val startX = left.coerceIn(0, bmp.width - 1)
                 val endX = right.coerceIn(0, bmp.width)
                 val startY = top.coerceIn(0, bmp.height - 1)
                 val endY = bottom.coerceIn(0, bmp.height)
 
                 var redCount = 0
-                for (y in startY until endY step 2) {
-                    for (x in startX until endX step 2) {
+                for (y in startY until endY) {
+                    for (x in startX until endX) {
                         val p = bmp.getPixel(x, y)
                         val r = Color.red(p)
                         val g = Color.green(p)
@@ -65,7 +66,97 @@ class ScreenCaptureService : Service() {
                         }
                     }
                 }
-                return if (redCount >= 6) 'H' else 'S'
+                val isRedSuit = redCount >= 4
+
+                // Step 2: Scan the suit icon directly below the rank using the verified color
+                val rankHeight = (bottom - top).coerceAtLeast(16)
+                val iconTop = (bottom + 4).coerceIn(0, bmp.height - 1)
+                val iconBottom = (bottom + (rankHeight * 1.45f).toInt()).coerceIn(iconTop + 1, bmp.height)
+                val iconLeft = (left - 6).coerceIn(0, bmp.width - 1)
+                val iconRight = (right + 6).coerceIn(iconLeft + 1, bmp.width)
+
+                var minX = Int.MAX_VALUE
+                var maxX = Int.MIN_VALUE
+                var minY = Int.MAX_VALUE
+                var maxY = Int.MIN_VALUE
+                val suitPoints = ArrayList<IntArray>()
+
+                for (y in iconTop until iconBottom) {
+                    for (x in iconLeft until iconRight) {
+                        val p = bmp.getPixel(x, y)
+                        val r = Color.red(p)
+                        val g = Color.green(p)
+                        val b = Color.blue(p)
+                        val matches = if (isRedSuit) {
+                            r > 135 && (r - g) > 40 && (r - b) > 25
+                        } else {
+                            r < 80 && g < 85 && b < 95
+                        }
+                        if (matches) {
+                            if (x < minX) minX = x
+                            if (x > maxX) maxX = x
+                            if (y < minY) minY = y
+                            if (y > maxY) maxY = y
+                            suitPoints.add(intArrayOf(x, y))
+                        }
+                    }
+                }
+
+                // Fallback to basic color if icon box didn't capture enough pixels
+                if (suitPoints.size < 12) {
+                    return if (isRedSuit) 'H' else 'S'
+                }
+
+                val w = (maxX - minX).coerceAtLeast(1)
+                val h = (maxY - minY).coerceAtLeast(1)
+                val midX = minX + w / 2
+                val topBandEnd = minY + (h * 0.28f).toInt()
+                val bottomBandStart = minY + (h * 0.72f).toInt()
+
+                var topCenterFilled = 0
+                var topCenterTotal = 0
+                var topLeftFilled = 0
+                var topRightFilled = 0
+                var bottomMinX = Int.MAX_VALUE
+                var bottomMaxX = Int.MIN_VALUE
+
+                for (pt in suitPoints) {
+                    val x = pt[0]
+                    val y = pt[1]
+                    if (y in minY..topBandEnd) {
+                        if (x < midX - w / 8) topLeftFilled++
+                        if (x > midX + w / 8) topRightFilled++
+                        if (x in (midX - w / 8)..(midX + w / 8)) {
+                            topCenterTotal++
+                            topCenterFilled++
+                        }
+                    }
+                    if (y >= bottomBandStart) {
+                        if (x < bottomMinX) bottomMinX = x
+                        if (x > bottomMaxX) bottomMaxX = x
+                    }
+                }
+
+                val bottomWidthRatio = if (bottomMaxX >= bottomMinX) {
+                    (bottomMaxX - bottomMinX).toFloat() / w.toFloat()
+                } else 0f
+
+                return if (isRedSuit) {
+                    // Heart has two lobes at the top (filled on left & right) and a dip in the center
+                    val sideTopAvg = (topLeftFilled + topRightFilled) / 2f
+                    if (sideTopAvg > topCenterFilled * 0.85f && topLeftFilled >= 2 && topRightFilled >= 2) {
+                        'H'
+                    } else {
+                        'D'
+                    }
+                } else {
+                    // Club has a wider rounded base/top lobes; Spade is pointed on top with a narrow stem
+                    if (bottomWidthRatio > 0.38f && topLeftFilled >= 2 && topRightFilled >= 2) {
+                        'C'
+                    } else {
+                        'S'
+                    }
+                }
             }
         }
     }
@@ -160,7 +251,7 @@ class ScreenCaptureService : Service() {
         imageReader?.setOnImageAvailableListener({ reader ->
             val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
             val now = System.currentTimeMillis()
-            if (now - lastFrameTime < 500L) {
+            if (now - lastFrameTime < 150L) {
                 image.close()
                 return@setOnImageAvailableListener
             }
