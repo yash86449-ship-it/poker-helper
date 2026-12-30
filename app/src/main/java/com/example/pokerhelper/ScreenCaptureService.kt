@@ -43,6 +43,9 @@ class ScreenCaptureService : Service() {
         @Volatile
         var isCapturing: Boolean = false
 
+        @Volatile
+        var lastDebug: String = ""
+
         fun detectSuitFromRankBox(left: Int, top: Int, right: Int, bottom: Int): Char? {
             synchronized(bitmapLock) {
                 val bmp = latestBitmap ?: return null
@@ -101,13 +104,13 @@ class ScreenCaptureService : Service() {
                 }
 
                 if (minX == Int.MAX_VALUE || maxX <= minX || maxY <= minY) {
+                    lastDebug = "noIcon"
                     return if (isRedSuit) 'H' else 'S'
                 }
 
                 val w = (maxX - minX).coerceAtLeast(1)
                 val h = (maxY - minY).coerceAtLeast(1)
 
-                // Helper to count filled pixels on a single horizontal row
                 fun rowFillCount(rowY: Int): Int {
                     val y = rowY.coerceIn(0, bmp.height - 1)
                     var count = 0
@@ -126,17 +129,15 @@ class ScreenCaptureService : Service() {
                     return count
                 }
 
-                // Sample thin slices at 15% (top), 50% (middle), and 82% (bottom)
                 val topRowFill = rowFillCount(minY + (h * 0.15f).toInt()).toFloat() / w.toFloat()
                 val midRowFill = rowFillCount(minY + (h * 0.50f).toInt()).toFloat() / w.toFloat()
                 val botRowFill = rowFillCount(minY + (h * 0.82f).toInt()).toFloat() / w.toFloat()
 
+                lastDebug = "t=${"%.2f".format(topRowFill)} m=${"%.2f".format(midRowFill)} b=${"%.2f".format(botRowFill)}"
+
                 return if (isRedSuit) {
-                    // At 15% down: Heart is wide (> 0.55 of full width); Diamond is a sharp point (< 0.45)
                     if (topRowFill >= 0.48f) 'H' else 'D'
                 } else {
-                    // At 15% down: Club's rounded top lobe is noticeably wider than Spade's sharp point
-                    // Also Club has a wider base/stem ratio at 82% down
                     if (topRowFill >= 0.40f || (botRowFill >= 0.35f && midRowFill < 0.78f)) 'C' else 'S'
                 }
             }
