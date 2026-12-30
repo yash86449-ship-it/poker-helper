@@ -117,15 +117,18 @@ class PokerAccessibilityService : AccessibilityService() {
         if (phase == Phase.WAIT_FOR_BET_BUTTON) {
             val elapsed = System.currentTimeMillis() - betWaitStartedAt
             if (elapsed < MIN_AFTER_DEAL_WAIT_MS) return
-
-            val betRect = findButtonRect(flatNodes, "BET")
+             val betRect = findButtonRect(flatNodes, "BET")
             if (betRect != null) {
                 onLog?.invoke("[AUTO] Tapping BET -> next round")
                 tapAt(betRect.exactCenterX(), betRect.exactCenterY())
-                phase = Phase.WAIT_FOR_CARDS
-                lockedRoundRankSig = ""
-                badFrameStreak = 0
-                resetStability()
+                phase = Phase.BUSY_ACTING
+                handler.postDelayed({
+                    phase = Phase.WAIT_FOR_CARDS
+                    lockedRoundRankSig = ""
+                    badFrameStreak = 0
+                    resetStability()
+                }, 600L)
+                
             } else if (elapsed > BET_WAIT_TIMEOUT_MS) {
                 phase = Phase.WAIT_FOR_CARDS
                 lockedRoundRankSig = ""
