@@ -24,6 +24,7 @@ class PokerAccessibilityService : AccessibilityService() {
     // Stability & round-lock state
     private var lastCandidateFullSig = ""
     private var stableStreak = 0
+    private var badFrameStreak = 0
     private var lockedRoundRankSig = ""
     private var betWaitStartedAt = 0L
 
@@ -123,10 +124,12 @@ class PokerAccessibilityService : AccessibilityService() {
                 tapAt(betRect.exactCenterX(), betRect.exactCenterY())
                 phase = Phase.WAIT_FOR_CARDS
                 lockedRoundRankSig = ""
+                badFrameStreak = 0
                 resetStability()
             } else if (elapsed > BET_WAIT_TIMEOUT_MS) {
                 phase = Phase.WAIT_FOR_CARDS
                 lockedRoundRankSig = ""
+                badFrameStreak = 0
                 resetStability()
             }
             return
@@ -144,6 +147,7 @@ class PokerAccessibilityService : AccessibilityService() {
 
         if (rankPairs.size < 5) {
             lockedRoundRankSig = ""
+            badFrameStreak = 0
             resetStability()
             return
         }
@@ -174,8 +178,12 @@ class PokerAccessibilityService : AccessibilityService() {
                     rRect.right,
                     rRect.bottom
                 ) ?: run {
-                    resetStability()
-                    return
+                    badFrameStreak++
+                    if (badFrameStreak < 6) {
+                        resetStability()
+                        return
+                    }
+                    fallbackSuits[idx]
                 }
             } else {
                 fallbackSuits[idx]
@@ -185,8 +193,11 @@ class PokerAccessibilityService : AccessibilityService() {
             if (ScreenCaptureService.isCapturing &&
                 (dbg == "noIcon" || dbg.contains("1.00 m=1.00 b=1.00"))
             ) {
-                resetStability()
-                return
+                badFrameStreak++
+                if (badFrameStreak < 6) {
+                    resetStability()
+                    return
+                }
             }
 
             debugList.add("$rankText:$dbg")
@@ -202,6 +213,9 @@ class PokerAccessibilityService : AccessibilityService() {
             }
             cards.add(Card(rankInt, suit))
         }
+
+        // All 5 cards passed (or hit the 600ms safety limit)
+        badFrameStreak = 0
 
         // Double-check stability: exact same 5 ranks & suits twice in a row (100ms apart)
         val fullSig = cards.joinToString("-") { "${it.rank}${it.suit}" }
