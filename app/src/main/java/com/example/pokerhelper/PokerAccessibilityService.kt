@@ -83,8 +83,12 @@ class PokerAccessibilityService : AccessibilityService() {
                 tapRects.add(rRect)
 
                 val suit = if (ScreenCaptureService.isCapturing) {
-                    ScreenCaptureService.detectSuitBelow(rRect.left, rRect.bottom, rRect.right, rRect.height())
-                        ?: fallbackSuits[idx]
+                    ScreenCaptureService.detectSuitFromRankBox(
+                        rRect.left,
+                        rRect.top,
+                        rRect.right,
+                        rRect.bottom
+                    ) ?: fallbackSuits[idx]
                 } else {
                     fallbackSuits[idx]
                 }
@@ -106,7 +110,7 @@ class PokerAccessibilityService : AccessibilityService() {
             val suitStatus = if (ScreenCaptureService.isCapturing) "FULL" else "RANK-ONLY"
             onLog?.invoke("[$suitStatus] Hand: $signature | Hold slots: $holds")
 
-            // Tap slightly below the rank (center of the card) to toggle Hold
+            // Tap directly on the rank text to toggle Hold
             holds.forEachIndexed { idx, slot ->
                 val r = tapRects[slot]
                 val tapX = r.exactCenterX()
