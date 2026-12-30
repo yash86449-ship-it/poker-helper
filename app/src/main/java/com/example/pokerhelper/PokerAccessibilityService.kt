@@ -12,24 +12,65 @@ import android.view.accessibility.AccessibilityNodeInfo
 class PokerAccessibilityService : AccessibilityService() {
 
     private val handler = Handler(Looper.getMainLooper())
-    private var lastRankSignature = ""
-    private var pendingRankSignature = ""
-    private var pendingRunnable: Runnable? = null
+    private var isPolling = false
+
+    // Stability & round-lock state
+    private var lockedRoundRankSig = ""
     private var awaitingNextRound = false
-    private var lastCheckTime = 0L
+    private var lastCandidateFullSig = ""
+    private var stableStreak = 0
 
     private val validRanks = setOf("2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A")
     private val fallbackSuits = listOf('C', 'D', 'H', 'S', 'C')
 
     companion object {
         var isRunning = false
-        var tapDelayMs = 150L
+        var tapDelayMs = 120L
         var onLog: ((String) -> Unit)? = null
+
+        private const val POLL_INTERVAL_MS = 100L
+        private const val REQUIRED_STABLE_READS = 2 // 2 consecutive identical reads (100ms apart)
+    }
+
+    private val pollRunnable = object : Runnable {
+        override fun run() {
+            if (!isRunning) {
+                isPolling = false
+                return
+            }
+            try {
+                scanAndAct()
+            } catch (e: Throwable) {
+                onLog?.invoke("ERR: ${e.javaClass.simpleName}: ${e.message}")
+            } finally {
+                handler.postDelayed(this, POLL_INTERVAL_MS)
+            }
+        }
     }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         onLog?.invoke("Accessibility service connected.")
+        startPollingIfNeeded()
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (isRunning) {
+            startPollingIfNeeded()
+        }
+    }
+
+    private fun startPollingIfNeeded() {
+        if (!isPolling) {
+            isPolling = true
+            handler.removeCallbacks(pollRunnable)
+            handler.post(pollRunnable)
+        }
+    }
+
+    private fun resetStability() {
+        lastCandidateFullSig = ""
+        stableStreak = 0
     }
 
     private fun nodeLabel(node: AccessibilityNodeInfo): String? {
@@ -40,125 +81,129 @@ class PokerAccessibilityService : AccessibilityService() {
         return null
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (!isRunning || event == null) return
-        try {
-            val root = rootInActiveWindow ?: return
-            val activePkg = root.packageName?.toString() ?: return
-            if (activePkg == packageName) return
+    private fun scanAndAct() {
+        val root = rootInActiveWindow ?: return
+        val activePkg = root.packageName?.toString() ?: return
+        if (activePkg == packageName) return
 
-            val now = System.currentTimeMillis()
-            if (now - lastCheckTime < 500L) return
-            lastCheckTime = now
+        val flatNodes = mutableListOf<AccessibilityNodeInfo>()
+        collectAllNodes(root, flatNodes)
 
-            val flatNodes = mutableListOf<AccessibilityNodeInfo>()
-            collectAllNodes(root, flatNodes)
+        // 1. Collect all visible rank nodes
+        val rankPairs = flatNodes.mapNotNull { node ->
+            val label = nodeLabel(node)
+            if (label != null && label in validRanks) {
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                if (r.width() > 0 && r.height() > 0) Triple(label, node, r) else null
+            } else null
+        }
 
-            // 1. Collect all valid rank nodes with screen bounds
-            val rankPairs = flatNodes.mapNotNull { node ->
-                val label = nodeLabel(node)
-                if (label != null && label in validRanks) {
-                    val r = Rect()
-                    node.getBoundsInScreen(r)
-                    if (r.width() > 0 && r.height() > 0) Triple(label, node, r) else null
-                } else null
+        // 2. If fewer than 5 cards are on screen (between deals / flipping), immediately unlock for next hand
+        if (rankPairs.size < 5) {
+            awaitingNextRound = false
+            lockedRoundRankSig = ""
+            resetStability()
+            return
+        }
+
+        // 3. Group the 5 playing cards on the same horizontal row
+        val cardRow = rankPairs
+            .groupBy { it.third.centerY() / 120 }
+            .values
+            .firstOrNull { it.size == 5 }
+            ?.sortedBy { it.third.centerX() }
+            ?: rankPairs.takeLast(5).sortedBy { it.third.centerX() }
+
+        val rankTexts = cardRow.map { it.first }
+        val rankSig = rankTexts.joinToString("-")
+
+        // 4. Past-deal protection: if we already played this exact round, ignore until cards clear or change
+        if (awaitingNextRound) {
+            if (rankSig == lockedRoundRankSig) {
+                return
+            } else {
+                // Brand new 5-card hand appeared directly without a blank frame — reset and evaluate it
+                awaitingNextRound = false
+                lockedRoundRankSig = ""
+                resetStability()
+            }
+        }
+
+        // 5. Read suits for all 5 cards right now
+        val tapRects = cardRow.map { Rect(it.third) }
+        val cards = mutableListOf<Card>()
+        val debugList = mutableListOf<String>()
+
+        for ((idx, rankText) in rankTexts.withIndex()) {
+            val rRect = tapRects[idx]
+            val suit = if (ScreenCaptureService.isCapturing) {
+                ScreenCaptureService.detectSuitFromRankBox(
+                    rRect.left,
+                    rRect.top,
+                    rRect.right,
+                    rRect.bottom
+                ) ?: run {
+                    resetStability()
+                    return
+                }
+            } else {
+                fallbackSuits[idx]
             }
 
-            // If fewer than 5 cards are visible (between rounds / cards flipped), unlock for the next round
-            if (rankPairs.size < 5) {
-                if (awaitingNextRound) {
-                    awaitingNextRound = false
-                    lastRankSignature = ""
-                    pendingRankSignature = ""
-                    pendingRunnable?.let { handler.removeCallbacks(it) }
-                }
+            val dbg = ScreenCaptureService.lastDebug
+            // Reject mid-flip / dark-background frames instantly and recheck in 100ms
+            if (ScreenCaptureService.isCapturing &&
+                (dbg == "noIcon" || dbg.contains("1.00 m=1.00 b=1.00"))
+            ) {
+                resetStability()
                 return
             }
 
-            // Already played this round — ignore the updated/draw cards until the next round starts
-            if (awaitingNextRound) return
+            debugList.add("$rankText:$dbg")
 
-            // 2. Group ranks that sit on the same horizontal row (the 5 playing cards)
-            val cardRow = rankPairs
-                .groupBy { it.third.centerY() / 120 }
-                .values
-                .firstOrNull { it.size == 5 }
-                ?.sortedBy { it.third.centerX() }
-                ?: rankPairs.takeLast(5).sortedBy { it.third.centerX() }
-
-            val rankTexts = cardRow.map { it.first }
-            val rankSig = rankTexts.joinToString("-")
-
-            if (rankSig == lastRankSignature || rankSig == pendingRankSignature) return
-
-            // Wait 1.2s for Stake's card flip animation to finish before reading colors
-            pendingRankSignature = rankSig
-            pendingRunnable?.let { handler.removeCallbacks(it) }
-
-            val tapRects = cardRow.map { Rect(it.third) }
-            val runnable = Runnable {
-                processSettledHand(rankSig, rankTexts, tapRects)
+            val rankInt = when (rankText) {
+                "2" -> 2; "3" -> 3; "4" -> 4; "5" -> 5; "6" -> 6
+                "7" -> 7; "8" -> 8; "9" -> 9; "10" -> 10
+                "J" -> 11; "Q" -> 12; "K" -> 13; "A" -> 14
+                else -> {
+                    resetStability()
+                    return
+                }
             }
-            pendingRunnable = runnable
-            handler.postDelayed(runnable, 1800L)
-
-        } catch (e: Throwable) {
-            onLog?.invoke("ERR: ${e.javaClass.simpleName}: ${e.message}")
+            cards.add(Card(rankInt, suit))
         }
-    }
 
-    private fun processSettledHand(
-        rankSig: String,
-        rankTexts: List<String>,
-        tapRects: List<Rect>
-    ) {
-        try {
-            val cards = mutableListOf<Card>()
-            val debugList = mutableListOf<String>()
-            for ((idx, rankText) in rankTexts.withIndex()) {
-                val rRect = tapRects[idx]
-                val suit = if (ScreenCaptureService.isCapturing) {
-                    ScreenCaptureService.detectSuitFromRankBox(
-                        rRect.left,
-                        rRect.top,
-                        rRect.right,
-                        rRect.bottom
-                    ) ?: fallbackSuits[idx]
-                } else {
-                    fallbackSuits[idx]
-                }
-                debugList.add("$rankText:${ScreenCaptureService.lastDebug}")
+        // 6. Double-check stability: require the exact same 5 ranks AND 5 suits twice in a row (100ms apart)
+        val fullSig = cards.joinToString("-") { "${it.rank}${it.suit}" }
+        if (fullSig == lastCandidateFullSig) {
+            stableStreak++
+        } else {
+            lastCandidateFullSig = fullSig
+            stableStreak = 1
+            return // Wait 100ms to confirm it didn't change mid-animation
+        }
 
-                val rankInt = when (rankText) {
-                    "2" -> 2; "3" -> 3; "4" -> 4; "5" -> 5; "6" -> 6
-                    "7" -> 7; "8" -> 8; "9" -> 9; "10" -> 10
-                    "J" -> 11; "Q" -> 12; "K" -> 13; "A" -> 14
-                    else -> return
-                }
-                cards.add(Card(rankInt, suit))
-            }
+        if (stableStreak < REQUIRED_STABLE_READS) return
 
-            // Lock until next round so draw/replacement cards are ignored
-            lastRankSignature = rankSig
-            pendingRankSignature = ""
-            awaitingNextRound = true
+        // 7. Verified & stable! Lock this round so it cannot double-tap or leak into the next deal
+        lockedRoundRankSig = rankSig
+        awaitingNextRound = true
+        resetStability()
 
-            val signature = cards.joinToString("-") { "${it.rank}${it.suit}" }
-            val holds = PokerEngine.getOptimalHolds(cards)
-            val suitStatus = if (ScreenCaptureService.isCapturing) "FULL" else "RANK-ONLY"
-            onLog?.invoke("[$suitStatus] Hand: $signature | Hold: $holds")
-            onLog?.invoke("DBG: ${debugList.joinToString(" | ")}")
+        val holds = PokerEngine.getOptimalHolds(cards)
+        val suitStatus = if (ScreenCaptureService.isCapturing) "FULL" else "RANK-ONLY"
+        onLog?.invoke("[$suitStatus] Hand: $fullSig | Hold: $holds")
+        onLog?.invoke("DBG: ${debugList.joinToString(" | ")}")
 
-            holds.forEachIndexed { idx, slot ->
-                val r = tapRects[slot]
-                val tapX = r.exactCenterX()
-                val tapY = r.exactCenterY()
-                handler.postDelayed({
-                    tapAt(tapX, tapY)
-                }, (idx + 1) * tapDelayMs)
-            }
-        } catch (e: Throwable) {
-            onLog?.invoke("ERR: ${e.javaClass.simpleName}: ${e.message}")
+        // 8. Tap the optimal holds using the exact current card rectangles
+        holds.forEachIndexed { idx, slot ->
+            val r = tapRects[slot]
+            val tapX = r.exactCenterX()
+            val tapY = r.exactCenterY()
+            handler.postDelayed({
+                tapAt(tapX, tapY)
+            }, (idx + 1) * tapDelayMs)
         }
     }
 
@@ -178,5 +223,14 @@ class PokerAccessibilityService : AccessibilityService() {
         dispatchGesture(gesture, null, null)
     }
 
-    override fun onInterrupt() {}
+    override fun onInterrupt() {
+        isPolling = false
+        handler.removeCallbacks(pollRunnable)
+    }
+
+    override fun onDestroy() {
+        isPolling = false
+        handler.removeCallbacks(pollRunnable)
+        super.onDestroy()
+    }
 }
