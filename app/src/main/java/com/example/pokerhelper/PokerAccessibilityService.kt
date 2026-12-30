@@ -21,12 +21,13 @@ class PokerAccessibilityService : AccessibilityService() {
     private var isPolling = false
     private var phase = Phase.WAIT_FOR_CARDS
 
-    // Stability & round-lock state
+    // Stability, round-lock & watchdog state
     private var lastCandidateFullSig = ""
     private var stableStreak = 0
     private var badFrameStreak = 0
     private var lockedRoundRankSig = ""
     private var betWaitStartedAt = 0L
+    private var busySinceMs = 0L
 
     private val validRanks = setOf("2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A")
     private val fallbackSuits = listOf('C', 'D', 'H', 'S', 'C')
@@ -39,8 +40,9 @@ class PokerAccessibilityService : AccessibilityService() {
         private const val POLL_INTERVAL_MS = 100L
         private const val REQUIRED_STABLE_READS = 2      // 2 identical reads 100ms apart
         private const val AFTER_HOLDS_TO_DEAL_MS = 380L  // settle after last hold tap before Deal
-        private const val MIN_AFTER_DEAL_WAIT_MS = 1200L // minimum wait before checking for BET button
-        private const val BET_WAIT_TIMEOUT_MS = 4500L    // safety reset so the loop never stalls
+        private const val MIN_AFTER_DEAL_WAIT_MS = 1200L // wait for draw animation before checking BET
+        private const val BET_WAIT_TIMEOUT_MS = 4000L    // safety reset if BET isn't found
+        private const val BUSY_WATCHDOG_MS = 3500L       // hard safety unlock if a callback ever drops
     }
 
     private val pollRunnable = object : Runnable {
@@ -82,6 +84,13 @@ class PokerAccessibilityService : AccessibilityService() {
         stableStreak = 0
     }
 
+    private fun enterPhase(newPhase: Phase) {
+        phase = newPhase
+        if (newPhase == Phase.BUSY_ACTING) {
+            busySinceMs = System.currentTimeMillis()
+        }
+    }
+
     private fun nodeLabel(node: AccessibilityNodeInfo): String? {
         val t = node.text?.toString()?.trim()?.uppercase()
         if (!t.isNullOrEmpty()) return t
@@ -108,25 +117,11 @@ class PokerAccessibilityService : AccessibilityService() {
         val activePkg = root.packageName?.toString() ?: return
         if (activePkg == packageName) return
 
-        if (phase == Phase.BUSY_ACTING) return
-
-        val flatNodes = mutableListOf<AccessibilityNodeInfo>()
-        collectAllNodes(root, flatNodes)
-
-        // PHASE: After Deal is tapped, auto-detect when Stake re-enables BET
-                if (phase == Phase.WAIT_FOR_BET_BUTTON) {
-            val elapsed = System.currentTimeMillis() - betWaitStartedAt
-            if (elapsed < MIN_AFTER_DEAL_WAIT_MS) return
-
-            val betRect = findButtonRect(flatNodes, "BET")
-            if (betRect != null) {
-                onLog?.invoke("[AUTO] Tapping BET -> next round")
-                tapAt(betRect.exactCenterX(), betRect.exactCenterY())
-                // Wait 1200ms; if BET is still on screen after that, it will tap BET again automatically
-                betWaitStartedAt = System.currentTimeMillis()
-            } else {
-                // BET button is gone -> new round has officially started!
-                phase = Phase.WAIT_FOR_CARDS
+        // Watchdog: never let BUSY_ACTING freeze the app
+        if (phase == Phase.BUSY_ACTING) {
+            if (System.currentTimeMillis() - busySinceMs > BUSY_WATCHDOG_MS) {
+                onLog?.invoke("[AUTO] Watchdog reset")
+                enterPhase(Phase.WAIT_FOR_CARDS)
                 lockedRoundRankSig = ""
                 badFrameStreak = 0
                 resetStability()
@@ -134,6 +129,33 @@ class PokerAccessibilityService : AccessibilityService() {
             return
         }
 
+        val flatNodes = mutableListOf<AccessibilityNodeInfo>()
+        collectAllNodes(root, flatNodes)
+
+        // PHASE: WAIT_FOR_BET_BUTTON (after Deal was tapped)
+        if (phase == Phase.WAIT_FOR_BET_BUTTON) {
+            val elapsed = System.currentTimeMillis() - betWaitStartedAt
+            if (elapsed < MIN_AFTER_DEAL_WAIT_MS) return
+
+            val betRect = findButtonRect(flatNodes, "BET")
+            if (betRect != null) {
+                onLog?.invoke("[AUTO] Tapping BET -> next round")
+                tapAt(betRect.exactCenterX(), betRect.exactCenterY())
+                enterPhase(Phase.BUSY_ACTING)
+                handler.postDelayed({
+                    enterPhase(Phase.WAIT_FOR_CARDS)
+                    lockedRoundRankSig = ""
+                    badFrameStreak = 0
+                    resetStability()
+                }, 900L)
+            } else if (elapsed > BET_WAIT_TIMEOUT_MS) {
+                enterPhase(Phase.WAIT_FOR_CARDS)
+                lockedRoundRankSig = ""
+                badFrameStreak = 0
+                resetStability()
+            }
+            return
+        }
 
         // PHASE: WAIT_FOR_CARDS
         val rankPairs = flatNodes.mapNotNull { node ->
@@ -214,7 +236,6 @@ class PokerAccessibilityService : AccessibilityService() {
             cards.add(Card(rankInt, suit))
         }
 
-        // All 5 cards passed (or hit the 600ms safety limit)
         badFrameStreak = 0
 
         // Double-check stability: exact same 5 ranks & suits twice in a row (100ms apart)
@@ -232,7 +253,7 @@ class PokerAccessibilityService : AccessibilityService() {
         val dealRect = findButtonRect(flatNodes, "DEAL")
         lockedRoundRankSig = rankSig
         resetStability()
-        phase = Phase.BUSY_ACTING
+        enterPhase(Phase.BUSY_ACTING)
 
         val holds = PokerEngine.getOptimalHolds(cards)
         val suitStatus = if (ScreenCaptureService.isCapturing) "FULL" else "RANK-ONLY"
@@ -265,10 +286,10 @@ class PokerAccessibilityService : AccessibilityService() {
                 onLog?.invoke("[AUTO] Tapping DEAL")
                 tapAt(freshDealRect.exactCenterX(), freshDealRect.exactCenterY())
                 betWaitStartedAt = System.currentTimeMillis()
-                phase = Phase.WAIT_FOR_BET_BUTTON
+                enterPhase(Phase.WAIT_FOR_BET_BUTTON)
             } else {
                 onLog?.invoke("[AUTO] DEAL button not found, resetting")
-                phase = Phase.WAIT_FOR_CARDS
+                enterPhase(Phase.WAIT_FOR_CARDS)
             }
         }, dealDelay)
     }
