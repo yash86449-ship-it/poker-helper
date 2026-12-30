@@ -11,25 +11,35 @@ import android.view.accessibility.AccessibilityNodeInfo
 
 class PokerAccessibilityService : AccessibilityService() {
 
+    private enum class Phase {
+        WAIT_FOR_CARDS,
+        BUSY_ACTING,
+        WAIT_FOR_BET_BUTTON
+    }
+
     private val handler = Handler(Looper.getMainLooper())
     private var isPolling = false
+    private var phase = Phase.WAIT_FOR_CARDS
 
     // Stability & round-lock state
-    private var lockedRoundRankSig = ""
-    private var awaitingNextRound = false
     private var lastCandidateFullSig = ""
     private var stableStreak = 0
+    private var lockedRoundRankSig = ""
+    private var betWaitStartedAt = 0L
 
     private val validRanks = setOf("2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A")
     private val fallbackSuits = listOf('C', 'D', 'H', 'S', 'C')
 
     companion object {
         var isRunning = false
-        var tapDelayMs = 120L
+        var tapDelayMs = 130L
         var onLog: ((String) -> Unit)? = null
 
         private const val POLL_INTERVAL_MS = 100L
-        private const val REQUIRED_STABLE_READS = 2 // 2 consecutive identical reads (100ms apart)
+        private const val REQUIRED_STABLE_READS = 2      // 2 identical reads 100ms apart
+        private const val AFTER_HOLDS_TO_DEAL_MS = 380L  // settle after last hold tap before Deal
+        private const val MIN_AFTER_DEAL_WAIT_MS = 1200L // minimum wait before checking for BET button
+        private const val BET_WAIT_TIMEOUT_MS = 4500L    // safety reset so the loop never stalls
     }
 
     private val pollRunnable = object : Runnable {
@@ -39,7 +49,7 @@ class PokerAccessibilityService : AccessibilityService() {
                 return
             }
             try {
-                scanAndAct()
+                tick()
             } catch (e: Throwable) {
                 onLog?.invoke("ERR: ${e.javaClass.simpleName}: ${e.message}")
             } finally {
@@ -50,14 +60,12 @@ class PokerAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        onLog?.invoke("Accessibility service connected.")
+        onLog?.invoke("Accessibility service connected (Full Auto Mode).")
         startPollingIfNeeded()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (isRunning) {
-            startPollingIfNeeded()
-        }
+        if (isRunning) startPollingIfNeeded()
     }
 
     private fun startPollingIfNeeded() {
@@ -81,15 +89,50 @@ class PokerAccessibilityService : AccessibilityService() {
         return null
     }
 
-    private fun scanAndAct() {
+    private fun findButtonRect(flatNodes: List<AccessibilityNodeInfo>, exactLabel: String): Rect? {
+        val target = exactLabel.uppercase()
+        for (node in flatNodes) {
+            val label = nodeLabel(node) ?: continue
+            if (label == target) {
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                if (r.width() > 20 && r.height() > 20) return r
+            }
+        }
+        return null
+    }
+
+    private fun tick() {
         val root = rootInActiveWindow ?: return
         val activePkg = root.packageName?.toString() ?: return
         if (activePkg == packageName) return
 
+        if (phase == Phase.BUSY_ACTING) return
+
         val flatNodes = mutableListOf<AccessibilityNodeInfo>()
         collectAllNodes(root, flatNodes)
 
-        // 1. Collect all visible rank nodes
+        // PHASE: After Deal is tapped, auto-detect when Stake re-enables BET
+        if (phase == Phase.WAIT_FOR_BET_BUTTON) {
+            val elapsed = System.currentTimeMillis() - betWaitStartedAt
+            if (elapsed < MIN_AFTER_DEAL_WAIT_MS) return
+
+            val betRect = findButtonRect(flatNodes, "BET")
+            if (betRect != null) {
+                onLog?.invoke("[AUTO] Tapping BET -> next round")
+                tapAt(betRect.exactCenterX(), betRect.exactCenterY())
+                phase = Phase.WAIT_FOR_CARDS
+                lockedRoundRankSig = ""
+                resetStability()
+            } else if (elapsed > BET_WAIT_TIMEOUT_MS) {
+                phase = Phase.WAIT_FOR_CARDS
+                lockedRoundRankSig = ""
+                resetStability()
+            }
+            return
+        }
+
+        // PHASE: WAIT_FOR_CARDS
         val rankPairs = flatNodes.mapNotNull { node ->
             val label = nodeLabel(node)
             if (label != null && label in validRanks) {
@@ -99,15 +142,12 @@ class PokerAccessibilityService : AccessibilityService() {
             } else null
         }
 
-        // 2. If fewer than 5 cards are on screen (between deals / flipping), immediately unlock for next hand
         if (rankPairs.size < 5) {
-            awaitingNextRound = false
             lockedRoundRankSig = ""
             resetStability()
             return
         }
 
-        // 3. Group the 5 playing cards on the same horizontal row
         val cardRow = rankPairs
             .groupBy { it.third.centerY() / 120 }
             .values
@@ -118,19 +158,9 @@ class PokerAccessibilityService : AccessibilityService() {
         val rankTexts = cardRow.map { it.first }
         val rankSig = rankTexts.joinToString("-")
 
-        // 4. Past-deal protection: if we already played this exact round, ignore until cards clear or change
-        if (awaitingNextRound) {
-            if (rankSig == lockedRoundRankSig) {
-                return
-            } else {
-                // Brand new 5-card hand appeared directly without a blank frame — reset and evaluate it
-                awaitingNextRound = false
-                lockedRoundRankSig = ""
-                resetStability()
-            }
-        }
+        // Ignore already-played round until screen transitions
+        if (rankSig == lockedRoundRankSig) return
 
-        // 5. Read suits for all 5 cards right now
         val tapRects = cardRow.map { Rect(it.third) }
         val cards = mutableListOf<Card>()
         val debugList = mutableListOf<String>()
@@ -152,7 +182,6 @@ class PokerAccessibilityService : AccessibilityService() {
             }
 
             val dbg = ScreenCaptureService.lastDebug
-            // Reject mid-flip / dark-background frames instantly and recheck in 100ms
             if (ScreenCaptureService.isCapturing &&
                 (dbg == "noIcon" || dbg.contains("1.00 m=1.00 b=1.00"))
             ) {
@@ -174,29 +203,29 @@ class PokerAccessibilityService : AccessibilityService() {
             cards.add(Card(rankInt, suit))
         }
 
-        // 6. Double-check stability: require the exact same 5 ranks AND 5 suits twice in a row (100ms apart)
+        // Double-check stability: exact same 5 ranks & suits twice in a row (100ms apart)
         val fullSig = cards.joinToString("-") { "${it.rank}${it.suit}" }
         if (fullSig == lastCandidateFullSig) {
             stableStreak++
         } else {
             lastCandidateFullSig = fullSig
             stableStreak = 1
-            return // Wait 100ms to confirm it didn't change mid-animation
+            return
         }
-
         if (stableStreak < REQUIRED_STABLE_READS) return
 
-        // 7. Verified & stable! Lock this round so it cannot double-tap or leak into the next deal
+        // Lock this round and execute: Hold cards -> Deal -> Wait for BET
+        val dealRect = findButtonRect(flatNodes, "DEAL")
         lockedRoundRankSig = rankSig
-        awaitingNextRound = true
         resetStability()
+        phase = Phase.BUSY_ACTING
 
         val holds = PokerEngine.getOptimalHolds(cards)
         val suitStatus = if (ScreenCaptureService.isCapturing) "FULL" else "RANK-ONLY"
         onLog?.invoke("[$suitStatus] Hand: $fullSig | Hold: $holds")
         onLog?.invoke("DBG: ${debugList.joinToString(" | ")}")
 
-        // 8. Tap the optimal holds using the exact current card rectangles
+        // 1. Tap each held card
         holds.forEachIndexed { idx, slot ->
             val r = tapRects[slot]
             val tapX = r.exactCenterX()
@@ -205,6 +234,29 @@ class PokerAccessibilityService : AccessibilityService() {
                 tapAt(tapX, tapY)
             }, (idx + 1) * tapDelayMs)
         }
+
+        // 2. Tap Deal dynamically scaled to number of held cards
+        val dealDelay = (holds.size + 1) * tapDelayMs + AFTER_HOLDS_TO_DEAL_MS
+        handler.postDelayed({
+            val freshDealRect = dealRect ?: run {
+                val curRoot = rootInActiveWindow
+                if (curRoot != null) {
+                    val nodes = mutableListOf<AccessibilityNodeInfo>()
+                    collectAllNodes(curRoot, nodes)
+                    findButtonRect(nodes, "DEAL")
+                } else null
+            }
+
+            if (freshDealRect != null) {
+                onLog?.invoke("[AUTO] Tapping DEAL")
+                tapAt(freshDealRect.exactCenterX(), freshDealRect.exactCenterY())
+                betWaitStartedAt = System.currentTimeMillis()
+                phase = Phase.WAIT_FOR_BET_BUTTON
+            } else {
+                onLog?.invoke("[AUTO] DEAL button not found, resetting")
+                phase = Phase.WAIT_FOR_CARDS
+            }
+        }, dealDelay)
     }
 
     private fun collectAllNodes(node: AccessibilityNodeInfo?, out: MutableList<AccessibilityNodeInfo>) {
