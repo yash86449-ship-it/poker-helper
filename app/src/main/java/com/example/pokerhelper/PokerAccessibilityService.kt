@@ -12,7 +12,10 @@ import android.view.accessibility.AccessibilityNodeInfo
 class PokerAccessibilityService : AccessibilityService() {
 
     private val handler = Handler(Looper.getMainLooper())
-    private var lastSignature = ""
+    private var lastRankSignature = ""
+    private var pendingRankSignature = ""
+    private var pendingRunnable: Runnable? = null
+    private var awaitingNextRound = false
     private var lastCheckTime = 0L
 
     private val validRanks = setOf("2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A")
@@ -45,7 +48,7 @@ class PokerAccessibilityService : AccessibilityService() {
             if (activePkg == packageName) return
 
             val now = System.currentTimeMillis()
-            if (now - lastCheckTime < 800L) return
+            if (now - lastCheckTime < 500L) return
             lastCheckTime = now
 
             val flatNodes = mutableListOf<AccessibilityNodeInfo>()
@@ -61,10 +64,19 @@ class PokerAccessibilityService : AccessibilityService() {
                 } else null
             }
 
+            // If fewer than 5 cards are visible (between rounds / cards flipped), unlock for the next round
             if (rankPairs.size < 5) {
-                onLog?.invoke("DEBUG: Found ${rankPairs.size} rank nodes (need 5)")
+                if (awaitingNextRound) {
+                    awaitingNextRound = false
+                    lastRankSignature = ""
+                    pendingRankSignature = ""
+                    pendingRunnable?.let { handler.removeCallbacks(it) }
+                }
                 return
             }
+
+            // Already played this round — ignore the updated/draw cards until the next round starts
+            if (awaitingNextRound) return
 
             // 2. Group ranks that sit on the same horizontal row (the 5 playing cards)
             val cardRow = rankPairs
@@ -74,14 +86,36 @@ class PokerAccessibilityService : AccessibilityService() {
                 ?.sortedBy { it.third.centerX() }
                 ?: rankPairs.takeLast(5).sortedBy { it.third.centerX() }
 
+            val rankTexts = cardRow.map { it.first }
+            val rankSig = rankTexts.joinToString("-")
+
+            if (rankSig == lastRankSignature || rankSig == pendingRankSignature) return
+
+            // Wait 1.2s for Stake's card flip animation to finish before reading colors
+            pendingRankSignature = rankSig
+            pendingRunnable?.let { handler.removeCallbacks(it) }
+
+            val tapRects = cardRow.map { Rect(it.third) }
+            val runnable = Runnable {
+                processSettledHand(rankSig, rankTexts, tapRects)
+            }
+            pendingRunnable = runnable
+            handler.postDelayed(runnable, 1200L)
+
+        } catch (e: Throwable) {
+            onLog?.invoke("ERR: ${e.javaClass.simpleName}: ${e.message}")
+        }
+    }
+
+    private fun processSettledHand(
+        rankSig: String,
+        rankTexts: List<String>,
+        tapRects: List<Rect>
+    ) {
+        try {
             val cards = mutableListOf<Card>()
-            val tapRects = mutableListOf<Rect>()
-
-            for ((idx, triple) in cardRow.withIndex()) {
-                val rankText = triple.first
-                val rRect = triple.third
-                tapRects.add(rRect)
-
+            for ((idx, rankText) in rankTexts.withIndex()) {
+                val rRect = tapRects[idx]
                 val suit = if (ScreenCaptureService.isCapturing) {
                     ScreenCaptureService.detectSuitFromRankBox(
                         rRect.left,
@@ -102,15 +136,16 @@ class PokerAccessibilityService : AccessibilityService() {
                 cards.add(Card(rankInt, suit))
             }
 
-            val signature = cards.joinToString("-") { "${it.rank}${it.suit}" }
-            if (signature == lastSignature) return
-            lastSignature = signature
+            // Lock until next round so draw/replacement cards are ignored
+            lastRankSignature = rankSig
+            pendingRankSignature = ""
+            awaitingNextRound = true
 
+            val signature = cards.joinToString("-") { "${it.rank}${it.suit}" }
             val holds = PokerEngine.getOptimalHolds(cards)
             val suitStatus = if (ScreenCaptureService.isCapturing) "FULL" else "RANK-ONLY"
             onLog?.invoke("[$suitStatus] Hand: $signature | Hold slots: $holds")
 
-            // Tap directly on the rank text to toggle Hold
             holds.forEachIndexed { idx, slot ->
                 val r = tapRects[slot]
                 val tapX = r.exactCenterX()
