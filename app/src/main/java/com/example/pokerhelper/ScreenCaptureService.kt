@@ -1,145 +1,210 @@
 package com.example.pokerhelper
 
-import android.accessibilityservice.AccessibilityService
-import android.accessibilityservice.GestureDescription
-import android.graphics.Path
-import android.graphics.Rect
+import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.ImageReader
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Build
 import android.os.Handler
+import android.os.IBinder
 import android.os.Looper
-import android.view.accessibility.AccessibilityEvent
-import android.view.accessibility.AccessibilityNodeInfo
+import android.util.DisplayMetrics
+import android.view.WindowManager
 
-class PokerAccessibilityService : AccessibilityService() {
+class ScreenCaptureService : Service() {
 
+    private var mediaProjection: MediaProjection? = null
+    private var virtualDisplay: VirtualDisplay? = null
+    private var imageReader: ImageReader? = null
     private val handler = Handler(Looper.getMainLooper())
-    private var lastSignature = ""
-    private var lastCheckTime = 0L
-
-    private val validRanks = setOf("2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A")
-    private val fallbackSuits = listOf('C', 'D', 'H', 'S', 'C')
+    private var lastFrameTime = 0L
 
     companion object {
-        var isRunning = false
-        var tapDelayMs = 150L
-        var onLog: ((String) -> Unit)? = null
+        const val EXTRA_RESULT_CODE = "result_code"
+        const val EXTRA_DATA = "data"
+        private const val CHANNEL_ID = "poker_capture_channel"
+        private val bitmapLock = Any()
+
+        @Volatile
+        var latestBitmap: Bitmap? = null
+
+        @Volatile
+        var isCapturing: Boolean = false
+
+        fun detectSuitFromRankBox(left: Int, top: Int, right: Int, bottom: Int): Char? {
+            synchronized(bitmapLock) {
+                val bmp = latestBitmap ?: return null
+                if (bmp.isRecycled) return null
+
+                val startX = left.coerceIn(0, bmp.width - 1)
+                val endX = right.coerceIn(0, bmp.width)
+                val startY = top.coerceIn(0, bmp.height - 1)
+                val endY = bottom.coerceIn(0, bmp.height)
+
+                var redCount = 0
+                for (y in startY until endY step 2) {
+                    for (x in startX until endX step 2) {
+                        val p = bmp.getPixel(x, y)
+                        val r = Color.red(p)
+                        val g = Color.green(p)
+                        val b = Color.blue(p)
+                        if (r > 130 && (r - g) > 35 && (r - b) > 25) {
+                            redCount++
+                        }
+                    }
+                }
+                return if (redCount >= 6) 'H' else 'S'
+            }
+        }
     }
 
-    override fun onServiceConnected() {
-        super.onServiceConnected()
-        onLog?.invoke("Accessibility service connected.")
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startForegroundNotification()
+
+        val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
+            ?: Activity.RESULT_CANCELED
+        val data = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent?.getParcelableExtra(EXTRA_DATA, Intent::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent?.getParcelableExtra(EXTRA_DATA)
+        }
+
+        if (resultCode == Activity.RESULT_OK && data != null) {
+            val mpManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            mediaProjection = mpManager.getMediaProjection(resultCode, data)
+
+            mediaProjection?.registerCallback(object : MediaProjection.Callback() {
+                override fun onStop() {
+                    super.onStop()
+                    isCapturing = false
+                    stopSelf()
+                }
+            }, handler)
+
+            startCapture()
+        } else {
+            stopSelf()
+        }
+
+        return START_NOT_STICKY
     }
 
-    private fun nodeLabel(node: AccessibilityNodeInfo): String? {
-        val t = node.text?.toString()?.trim()?.uppercase()
-        if (!t.isNullOrEmpty()) return t
-        val cd = node.contentDescription?.toString()?.trim()?.uppercase()
-        if (!cd.isNullOrEmpty()) return cd
-        return null
+    private fun startForegroundNotification() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "Poker Screen Capture",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            val nm = getSystemService(NotificationManager::class.java)
+            nm.createNotificationChannel(channel)
+        }
+        val notification = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CHANNEL_ID)
+                .setContentTitle("Poker Helper Active")
+                .setContentText("Reading card suits on screen...")
+                .setSmallIcon(android.R.drawable.ic_menu_view)
+                .build()
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+                .setContentTitle("Poker Helper Active")
+                .setSmallIcon(android.R.drawable.ic_menu_view)
+                .build()
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                101,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            )
+        } else {
+            startForeground(101, notification)
+        }
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (!isRunning || event == null) return
-        try {
-            val root = rootInActiveWindow ?: return
-            val activePkg = root.packageName?.toString() ?: return
-            if (activePkg == packageName) return
+    private fun startCapture() {
+        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val metrics = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        wm.defaultDisplay.getRealMetrics(metrics)
+        val width = metrics.widthPixels
+        val height = metrics.heightPixels
+        val density = metrics.densityDpi
 
+        imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+        virtualDisplay = mediaProjection?.createVirtualDisplay(
+            "PokerCapture",
+            width, height, density,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+            imageReader?.surface, null, handler
+        )
+
+        isCapturing = true
+        imageReader?.setOnImageAvailableListener({ reader ->
+            val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
             val now = System.currentTimeMillis()
-            if (now - lastCheckTime < 800L) return
-            lastCheckTime = now
-
-            val flatNodes = mutableListOf<AccessibilityNodeInfo>()
-            collectAllNodes(root, flatNodes)
-
-            // 1. Collect all valid rank nodes with screen bounds
-            val rankPairs = flatNodes.mapNotNull { node ->
-                val label = nodeLabel(node)
-                if (label != null && label in validRanks) {
-                    val r = Rect()
-                    node.getBoundsInScreen(r)
-                    if (r.width() > 0 && r.height() > 0) Triple(label, node, r) else null
-                } else null
+            if (now - lastFrameTime < 500L) {
+                image.close()
+                return@setOnImageAvailableListener
             }
+            lastFrameTime = now
 
-            if (rankPairs.size < 5) {
-                onLog?.invoke("DEBUG: Found ${rankPairs.size} rank nodes (need 5)")
-                return
-            }
+            try {
+                val plane = image.planes[0]
+                val buffer = plane.buffer
+                val pixelStride = plane.pixelStride
+                val rowStride = plane.rowStride
+                val rowPadding = rowStride - pixelStride * width
 
-            // 2. Group ranks that sit on the same horizontal row (the 5 playing cards)
-            val cardRow = rankPairs
-                .groupBy { it.third.centerY() / 120 }
-                .values
-                .firstOrNull { it.size == 5 }
-                ?.sortedBy { it.third.centerX() }
-                ?: rankPairs.takeLast(5).sortedBy { it.third.centerX() }
+                val tempBmp = Bitmap.createBitmap(
+                    width + rowPadding / pixelStride,
+                    height,
+                    Bitmap.Config.ARGB_8888
+                )
+                tempBmp.copyPixelsFromBuffer(buffer)
+                val cropped = Bitmap.createBitmap(tempBmp, 0, 0, width, height)
+                tempBmp.recycle()
 
-            val cards = mutableListOf<Card>()
-            val tapRects = mutableListOf<Rect>()
-
-            for ((idx, triple) in cardRow.withIndex()) {
-                val rankText = triple.first
-                val rRect = triple.third
-                tapRects.add(rRect)
-
-                val suit = if (ScreenCaptureService.isCapturing) {
-                    ScreenCaptureService.detectSuitFromRankBox(
-                        rRect.left,
-                        rRect.top,
-                        rRect.right,
-                        rRect.bottom
-                    ) ?: fallbackSuits[idx]
-                } else {
-                    fallbackSuits[idx]
+                synchronized(bitmapLock) {
+                    val old = latestBitmap
+                    latestBitmap = cropped
+                    if (old != null && old != cropped && !old.isRecycled) {
+                        old.recycle()
+                    }
                 }
-
-                val rankInt = when (rankText) {
-                    "2" -> 2; "3" -> 3; "4" -> 4; "5" -> 5; "6" -> 6
-                    "7" -> 7; "8" -> 8; "9" -> 9; "10" -> 10
-                    "J" -> 11; "Q" -> 12; "K" -> 13; "A" -> 14
-                    else -> return
-                }
-                cards.add(Card(rankInt, suit))
+            } catch (_: Throwable) {
+            } finally {
+                image.close()
             }
+        }, handler)
+    }
 
-            val signature = cards.joinToString("-") { "${it.rank}${it.suit}" }
-            if (signature == lastSignature) return
-            lastSignature = signature
-
-            val holds = PokerEngine.getOptimalHolds(cards)
-            val suitStatus = if (ScreenCaptureService.isCapturing) "FULL" else "RANK-ONLY"
-            onLog?.invoke("[$suitStatus] Hand: $signature | Hold slots: $holds")
-
-            // Tap directly on the rank text to toggle Hold
-            holds.forEachIndexed { idx, slot ->
-                val r = tapRects[slot]
-                val tapX = r.exactCenterX()
-                val tapY = r.exactCenterY()
-                handler.postDelayed({
-                    tapAt(tapX, tapY)
-                }, (idx + 1) * tapDelayMs)
-            }
-        } catch (e: Throwable) {
-            onLog?.invoke("ERR: ${e.javaClass.simpleName}: ${e.message}")
+    override fun onDestroy() {
+        isCapturing = false
+        virtualDisplay?.release()
+        imageReader?.close()
+        mediaProjection?.stop()
+        synchronized(bitmapLock) {
+            latestBitmap?.recycle()
+            latestBitmap = null
         }
+        super.onDestroy()
     }
-
-    private fun collectAllNodes(node: AccessibilityNodeInfo?, out: MutableList<AccessibilityNodeInfo>) {
-        if (node == null) return
-        out.add(node)
-        for (i in 0 until node.childCount) {
-            collectAllNodes(node.getChild(i), out)
-        }
-    }
-
-    private fun tapAt(x: Float, y: Float) {
-        val path = Path().apply { moveTo(x, y) }
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 50))
-            .build()
-        dispatchGesture(gesture, null, null)
-    }
-
-    override fun onInterrupt() {}
 }
-
