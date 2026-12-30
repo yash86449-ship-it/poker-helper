@@ -134,8 +134,8 @@ class ScreenCaptureService : Service() {
                     // Heart is ~0.98 at top; Diamond is ~0.48 at top
                     if (topFill >= 0.72f) 'H' else 'D'
                 } else {
-                    // Club has a rounded wide top lobe; Spade is a sharp narrow point
-                    if (topFill >= 0.50f && botFill >= 0.25f) 'C' else 'S'
+                    // Spade is 0.42–0.45 at top; Club is 0.35–0.37 at top
+                    if (topFill >= 0.40f) 'S' else 'C'
                 }
             }
         }
