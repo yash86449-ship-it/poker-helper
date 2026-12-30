@@ -100,7 +100,7 @@ class PokerAccessibilityService : AccessibilityService() {
                 processSettledHand(rankSig, rankTexts, tapRects)
             }
             pendingRunnable = runnable
-            handler.postDelayed(runnable, 1200L)
+            handler.postDelayed(runnable, 1800L)
 
         } catch (e: Throwable) {
             onLog?.invoke("ERR: ${e.javaClass.simpleName}: ${e.message}")
