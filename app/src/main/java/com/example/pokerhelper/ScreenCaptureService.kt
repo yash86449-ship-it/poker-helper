@@ -128,7 +128,13 @@ class ScreenCaptureService : Service() {
                 val midFill = rowFillRatio(0.50f)
                 val botFill = rowFillRatio(0.82f)
 
-                lastDebug = "${w}x${h} t=${"%.2f".format(topFill)} m=${"%.2f".format(midFill)} b=${"%.2f".format(botFill)}"
+                                lastDebug = "${w}x${h} t=${"%.2f".format(topFill)} m=${"%.2f".format(midFill)} b=${"%.2f".format(botFill)}"
+
+                // Reject faded/dark-bleed animation frames on black suits (clean black suits always have b <= 0.10)
+                if (!isRedSuit && botFill > 0.18f) {
+                    lastDebug = "noIcon"
+                    return null
+                }
 
                 return if (isRedSuit) {
                     // Heart is ~0.98 at top; Diamond is ~0.48 at top
@@ -137,6 +143,7 @@ class ScreenCaptureService : Service() {
                     // Spade is 0.42–0.45 at top; Club is 0.35–0.37 at top
                     if (topFill >= 0.40f) 'S' else 'C'
                 }
+
             }
         }
     }
