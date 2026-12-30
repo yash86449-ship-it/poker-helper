@@ -74,11 +74,11 @@ class ScreenCaptureService : Service() {
                 }
                 val isRedSuit = redCount >= 4
 
-                // Step 2: Scan the suit icon region (45% to 85% down the card, left half)
+                // Step 2: Scan ONLY the suit icon region (45% to 76% down the card, left half)
                 val scanLeft = left.coerceIn(0, bmp.width - 1)
                 val scanRight = (left + (cardW * 0.50f).toInt()).coerceIn(scanLeft + 1, bmp.width)
                 val scanTop = (top + (cardH * 0.45f).toInt()).coerceIn(0, bmp.height - 1)
-                val scanBottom = (top + (cardH * 0.85f).toInt()).coerceIn(scanTop + 1, bmp.height)
+                val scanBottom = (top + (cardH * 0.76f).toInt()).coerceIn(scanTop + 1, bmp.height)
 
                 fun isSuitColor(p: Int): Boolean {
                     val r = Color.red(p)
@@ -131,11 +131,11 @@ class ScreenCaptureService : Service() {
                 lastDebug = "${w}x${h} t=${"%.2f".format(topFill)} m=${"%.2f".format(midFill)} b=${"%.2f".format(botFill)}"
 
                 return if (isRedSuit) {
-                    // Heart is wide at the top (two lobes); Diamond is a sharp narrow point
-                    if (topFill >= 0.48f) 'H' else 'D'
+                    // Heart is ~0.98 at top; Diamond is ~0.48 at top
+                    if (topFill >= 0.72f) 'H' else 'D'
                 } else {
                     // Club has a rounded wide top lobe; Spade is a sharp narrow point
-                    if (topFill >= 0.42f || botFill >= 0.38f) 'C' else 'S'
+                    if (topFill >= 0.50f && botFill >= 0.25f) 'C' else 'S'
                 }
             }
         }
