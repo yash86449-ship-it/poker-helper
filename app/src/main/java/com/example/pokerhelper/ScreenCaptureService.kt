@@ -48,13 +48,14 @@ class ScreenCaptureService : Service() {
                 val bmp = latestBitmap ?: return null
                 if (bmp.isRecycled) return null
 
+                // Tightly scan ONLY the white card face right below the rank text
                 val cx = ((left + right) / 2).coerceIn(0, bmp.width - 1)
-                // Look directly below the rank, tightly centered on the suit icon
-                val startY = (bottom + 8).coerceIn(0, bmp.height - 1)
-                val endY = (bottom + (cardHeight * 1.6f).toInt()).coerceIn(0, bmp.height)
+                val startY = (bottom + 4).coerceIn(0, bmp.height - 1)
+                val maxDrop = cardHeight.coerceIn(50, 120)
+                val endY = (bottom + maxDrop).coerceIn(0, bmp.height)
                 if (endY <= startY) return null
 
-                val halfW = ((right - left) * 0.55f).toInt().coerceAtLeast(10)
+                val halfW = ((right - left) * 0.45f).toInt().coerceIn(18, 45)
                 val startX = (cx - halfW).coerceIn(0, bmp.width - 1)
                 val endX = (cx + halfW).coerceIn(0, bmp.width)
                 if (endX <= startX) return null
@@ -75,8 +76,10 @@ class ScreenCaptureService : Service() {
                         val g = Color.green(p)
                         val b = Color.blue(p)
 
-                        // Stake white cards: Red suit has high R & low G/B; Black suit is very dark on white
+                        // Stake white cards:
+                        // Red suit (Heart / Diamond) is bright pinkish-red
                         val isRed = r > 150 && (r - g) > 50 && (r - b) > 30
+                        // Black suit (Spade / Club) is dark ink on white
                         val isDark = r < 70 && g < 75 && b < 85
 
                         if (isRed || isDark) {
@@ -90,11 +93,10 @@ class ScreenCaptureService : Service() {
                     }
                 }
 
-                // Debug log so we can see exact counts on your phone instead of guessing
-                PokerAccessibilityService.onLog?.invoke("SUIT_DBG x=$cx y=$startY..$endY R=$redCount D=$darkCount")
-
                 if (suitPoints.size < 10) return null
-                val isRedSuit = redCount > (darkCount / 2) && redCount >= 8
+
+                // Simple, clean priority: red suit always wins if we see red ink
+                val isRedSuit = redCount >= 12 && redCount * 3 >= darkCount
 
                 val w = (maxX - minX).coerceAtLeast(1)
                 val h = (maxY - minY).coerceAtLeast(1)
