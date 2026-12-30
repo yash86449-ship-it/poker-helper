@@ -74,8 +74,8 @@ class ScreenCaptureService : Service() {
                         val g = Color.green(p)
                         val b = Color.blue(p)
 
-                        val isRed = r > 160 && (r - g) > 55 && (r - b) > 35
-                        val isDark = r < 85 && g < 95 && b < 110
+                        val isRed = r > 130 && (r - g) > 35 && (r - b) > 20
+                        val isDark = r < 45 && g < 50 && b < 55
 
                         if (isRed || isDark) {
                             if (isRed) redCount++ else darkCount++
@@ -88,8 +88,9 @@ class ScreenCaptureService : Service() {
                     }
                 }
 
-                if (suitPoints.size < 15) return null
-                val isRedSuit = redCount > darkCount
+                if (suitPoints.size < 10) return null
+                val isRedSuit = redCount >= 12
+       
                 val w = (maxX - minX).coerceAtLeast(1)
                 val h = (maxY - minY).coerceAtLeast(1)
 
