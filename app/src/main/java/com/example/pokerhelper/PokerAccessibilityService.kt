@@ -114,6 +114,7 @@ class PokerAccessibilityService : AccessibilityService() {
     ) {
         try {
             val cards = mutableListOf<Card>()
+            val debugList = mutableListOf<String>()
             for ((idx, rankText) in rankTexts.withIndex()) {
                 val rRect = tapRects[idx]
                 val suit = if (ScreenCaptureService.isCapturing) {
@@ -126,6 +127,7 @@ class PokerAccessibilityService : AccessibilityService() {
                 } else {
                     fallbackSuits[idx]
                 }
+                debugList.add("$rankText:${ScreenCaptureService.lastDebug}")
 
                 val rankInt = when (rankText) {
                     "2" -> 2; "3" -> 3; "4" -> 4; "5" -> 5; "6" -> 6
@@ -144,7 +146,8 @@ class PokerAccessibilityService : AccessibilityService() {
             val signature = cards.joinToString("-") { "${it.rank}${it.suit}" }
             val holds = PokerEngine.getOptimalHolds(cards)
             val suitStatus = if (ScreenCaptureService.isCapturing) "FULL" else "RANK-ONLY"
-            onLog?.invoke("[$suitStatus] Hand: $signature | Hold slots: $holds")
+            onLog?.invoke("[$suitStatus] Hand: $signature | Hold: $holds")
+            onLog?.invoke("DBG: ${debugList.joinToString(" | ")}")
 
             holds.forEachIndexed { idx, slot ->
                 val r = tapRects[slot]
