@@ -74,12 +74,11 @@ class ScreenCaptureService : Service() {
                 }
                 val isRedSuit = redCount >= 4
 
-                // Step 2: Scan ONLY the suit icon region inside the white card
-                // On Stake cards, the suit sits in the left half, just below the rank digit.
+                // Step 2: Scan the suit icon region (45% to 85% down the card, left half)
                 val scanLeft = left.coerceIn(0, bmp.width - 1)
-                val scanRight = (left + (cardW * 0.45f).toInt()).coerceIn(scanLeft + 1, bmp.width)
-                val scanTop = (top + (cardH * 0.26f).toInt()).coerceIn(0, bmp.height - 1)
-                val scanBottom = (top + (cardH * 0.58f).toInt()).coerceIn(scanTop + 1, bmp.height)
+                val scanRight = (left + (cardW * 0.50f).toInt()).coerceIn(scanLeft + 1, bmp.width)
+                val scanTop = (top + (cardH * 0.45f).toInt()).coerceIn(0, bmp.height - 1)
+                val scanBottom = (top + (cardH * 0.85f).toInt()).coerceIn(scanTop + 1, bmp.height)
 
                 fun isSuitColor(p: Int): Boolean {
                     val r = Color.red(p)
