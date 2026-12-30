@@ -74,8 +74,8 @@ class ScreenCaptureService : Service() {
                         val g = Color.green(p)
                         val b = Color.blue(p)
 
-                        val isRed = r > 180 && g < 110 && b < 130
-                        val isDark = r < 70 && g < 85 && b < 95
+                        val isRed = r > 160 && (r - g) > 55 && (r - b) > 35
+                        val isDark = r < 85 && g < 95 && b < 110
 
                         if (isRed || isDark) {
                             if (isRed) redCount++ else darkCount++
