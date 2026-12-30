@@ -49,11 +49,12 @@ class ScreenCaptureService : Service() {
                 if (bmp.isRecycled) return null
 
                 val cx = ((left + right) / 2).coerceIn(0, bmp.width - 1)
-                val startY = (bottom + 4).coerceIn(0, bmp.height - 1)
-                val endY = (bottom + (cardHeight * 1.4f).toInt()).coerceIn(0, bmp.height)
+                // Look directly below the rank, tightly centered on the suit icon
+                val startY = (bottom + 8).coerceIn(0, bmp.height - 1)
+                val endY = (bottom + (cardHeight * 1.6f).toInt()).coerceIn(0, bmp.height)
                 if (endY <= startY) return null
 
-                val halfW = ((right - left) * 0.7f).toInt().coerceAtLeast(12)
+                val halfW = ((right - left) * 0.55f).toInt().coerceAtLeast(10)
                 val startX = (cx - halfW).coerceIn(0, bmp.width - 1)
                 val endX = (cx + halfW).coerceIn(0, bmp.width)
                 if (endX <= startX) return null
@@ -74,8 +75,9 @@ class ScreenCaptureService : Service() {
                         val g = Color.green(p)
                         val b = Color.blue(p)
 
-                        val isRed = r > 130 && (r - g) > 35 && (r - b) > 20
-                        val isDark = r < 45 && g < 50 && b < 55
+                        // Stake white cards: Red suit has high R & low G/B; Black suit is very dark on white
+                        val isRed = r > 150 && (r - g) > 50 && (r - b) > 30
+                        val isDark = r < 70 && g < 75 && b < 85
 
                         if (isRed || isDark) {
                             if (isRed) redCount++ else darkCount++
@@ -88,12 +90,14 @@ class ScreenCaptureService : Service() {
                     }
                 }
 
+                // Debug log so we can see exact counts on your phone instead of guessing
+                PokerAccessibilityService.onLog?.invoke("SUIT_DBG x=$cx y=$startY..$endY R=$redCount D=$darkCount")
+
                 if (suitPoints.size < 10) return null
-                val isRedSuit = redCount >= 12
-       
+                val isRedSuit = redCount > (darkCount / 2) && redCount >= 8
+
                 val w = (maxX - minX).coerceAtLeast(1)
                 val h = (maxY - minY).coerceAtLeast(1)
-
                 val topThirdY = minY + (h * 0.25f).toInt()
                 val midX = minX + w / 2
                 var topCenterFilled = 0
