@@ -33,15 +33,15 @@ class PokerAccessibilityService : AccessibilityService() {
     private val fallbackSuits = listOf('C', 'D', 'H', 'S', 'C')
 
     companion object {
-        var isRunning = true
-        var tapDelayMs = 180L
+        var isRunning = false
+        var tapDelayMs = 130L
         var onLog: ((String) -> Unit)? = null
 
         private const val POLL_INTERVAL_MS = 100L
-        private const val REQUIRED_STABLE_READS = 2
-        private const val AFTER_HOLDS_TO_DEAL_MS = 520L
-        private const val BET_AGAIN_TIMEOUT_MS = 5000L
-        private const val BUSY_WATCHDOG_MS = 3800L
+        private const val REQUIRED_STABLE_READS = 2      // 2 identical reads 100ms apart
+        private const val AFTER_HOLDS_TO_DEAL_MS = 380L  // settle after last hold tap before Deal
+        private const val BET_AGAIN_TIMEOUT_MS = 5000L   // safety reset if BET AGAIN isn't found
+        private const val BUSY_WATCHDOG_MS = 3500L       // hard safety unlock if a callback ever drops
     }
 
     private val pollRunnable = object : Runnable {
@@ -52,8 +52,8 @@ class PokerAccessibilityService : AccessibilityService() {
             }
             try {
                 tick()
-            } catch (_: Throwable) {
-                // Keep polling quietly
+            } catch (e: Throwable) {
+                onLog?.invoke("ERR: ${e.javaClass.simpleName}: ${e.message}")
             } finally {
                 handler.postDelayed(this, POLL_INTERVAL_MS)
             }
@@ -62,7 +62,7 @@ class PokerAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        isRunning = true
+        onLog?.invoke("Accessibility service connected (BET AGAIN Mode).")
         startPollingIfNeeded()
     }
 
@@ -116,9 +116,10 @@ class PokerAccessibilityService : AccessibilityService() {
         val activePkg = root.packageName?.toString() ?: return
         if (activePkg == packageName) return
 
-        // Watchdog: never let BUSY_ACTING freeze the service
+        // Watchdog: never let BUSY_ACTING freeze the app
         if (phase == Phase.BUSY_ACTING) {
             if (System.currentTimeMillis() - busySinceMs > BUSY_WATCHDOG_MS) {
+                onLog?.invoke("[AUTO] Watchdog reset")
                 enterPhase(Phase.WAIT_FOR_CARDS)
                 lockedRoundRankSig = ""
                 badFrameStreak = 0
@@ -130,12 +131,13 @@ class PokerAccessibilityService : AccessibilityService() {
         val flatNodes = mutableListOf<AccessibilityNodeInfo>()
         collectAllNodes(root, flatNodes)
 
-        // PHASE: WAIT_FOR_BET_AGAIN
+        // PHASE: WAIT_FOR_BET_AGAIN (no 1.2s blind wait — taps instantly when "BET AGAIN" appears)
         if (phase == Phase.WAIT_FOR_BET_AGAIN) {
             val elapsed = System.currentTimeMillis() - betAgainWaitStartedAt
             val betAgainRect = findButtonRect(flatNodes, "BET AGAIN")
 
             if (betAgainRect != null) {
+                onLog?.invoke("[AUTO] Tapping BET AGAIN -> next round")
                 tapAt(betAgainRect.exactCenterX(), betAgainRect.exactCenterY())
                 enterPhase(Phase.BUSY_ACTING)
                 handler.postDelayed({
@@ -145,6 +147,7 @@ class PokerAccessibilityService : AccessibilityService() {
                     resetStability()
                 }, 400L)
             } else if (elapsed > BET_AGAIN_TIMEOUT_MS) {
+                onLog?.invoke("[AUTO] BET AGAIN timeout, resetting")
                 enterPhase(Phase.WAIT_FOR_CARDS)
                 lockedRoundRankSig = ""
                 badFrameStreak = 0
@@ -185,6 +188,7 @@ class PokerAccessibilityService : AccessibilityService() {
 
         val tapRects = cardRow.map { Rect(it.third) }
         val cards = mutableListOf<Card>()
+        val debugList = mutableListOf<String>()
 
         for ((idx, rankText) in rankTexts.withIndex()) {
             val rRect = tapRects[idx]
@@ -208,7 +212,7 @@ class PokerAccessibilityService : AccessibilityService() {
 
             val dbg = ScreenCaptureService.lastDebug
             if (ScreenCaptureService.isCapturing &&
-                (dbg.contains("noIcon") || dbg.contains("1.00 m=1.00 b=1.00"))
+                (dbg == "noIcon" || dbg.contains("1.00 m=1.00 b=1.00"))
             ) {
                 badFrameStreak++
                 if (badFrameStreak < 6) {
@@ -216,6 +220,8 @@ class PokerAccessibilityService : AccessibilityService() {
                     return
                 }
             }
+
+            debugList.add("$rankText:$dbg")
 
             val rankInt = when (rankText) {
                 "2" -> 2; "3" -> 3; "4" -> 4; "5" -> 5; "6" -> 6
@@ -231,7 +237,7 @@ class PokerAccessibilityService : AccessibilityService() {
 
         badFrameStreak = 0
 
-        // Require 2 identical reads 100ms apart
+        // Double-check stability: exact same 5 ranks & suits twice in a row (100ms apart)
         val fullSig = cards.joinToString("-") { "${it.rank}${it.suit}" }
         if (fullSig == lastCandidateFullSig) {
             stableStreak++
@@ -249,13 +255,15 @@ class PokerAccessibilityService : AccessibilityService() {
         enterPhase(Phase.BUSY_ACTING)
 
         val holds = PokerEngine.getOptimalHolds(cards)
-        onLog?.invoke("Hand: $fullSig | Hold: $holds")
+        val suitStatus = if (ScreenCaptureService.isCapturing) "FULL" else "RANK-ONLY"
+        onLog?.invoke("[$suitStatus] Hand: $fullSig | Hold: $holds")
+        onLog?.invoke("DBG: ${debugList.joinToString(" | ")}")
 
         // 1. Tap each held card
         holds.forEachIndexed { idx, slot ->
             val r = tapRects[slot]
             val tapX = r.exactCenterX()
-            val tapY = r.exactCenterY() + (r.height() * 0.15f)
+            val tapY = r.exactCenterY()
             handler.postDelayed({
                 tapAt(tapX, tapY)
             }, (idx + 1) * tapDelayMs)
@@ -274,10 +282,12 @@ class PokerAccessibilityService : AccessibilityService() {
             }
 
             if (freshDealRect != null) {
+                onLog?.invoke("[AUTO] Tapping DEAL")
                 tapAt(freshDealRect.exactCenterX(), freshDealRect.exactCenterY())
                 betAgainWaitStartedAt = System.currentTimeMillis()
                 enterPhase(Phase.WAIT_FOR_BET_AGAIN)
             } else {
+                onLog?.invoke("[AUTO] DEAL button not found, resetting")
                 enterPhase(Phase.WAIT_FOR_CARDS)
             }
         }, dealDelay)
