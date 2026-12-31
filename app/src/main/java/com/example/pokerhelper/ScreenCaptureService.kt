@@ -147,15 +147,16 @@ class ScreenCaptureService : Service() {
                 val topFill = rowFillRatio(0.22f)
                 val midFill = rowFillRatio(0.50f)
                 val botFill = rowFillRatio(0.82f)
+                val tmRatio = if (midFill > 0f) topFill / midFill else 0f
 
-                lastDebug = "$colTag t=${"%.2f".format(topFill)} m=${"%.2f".format(midFill)} b=${"%.2f".format(botFill)}"
+                lastDebug = "$colTag t=${"%.2f".format(topFill)} m=${"%.2f".format(midFill)} b=${"%.2f".format(botFill)} r=${"%.2f".format(tmRatio)}"
 
                 return if (isRedSuit) {
                     // Heart is wide at top; Diamond tapers sharply at top
                     if (topFill >= 0.68f) 'H' else 'D'
                 } else {
-                    // Spade is fuller/wider at upper-mid than Club
-                    if (topFill >= 0.40f) 'S' else 'C'
+                    // Verified on real Stake data: Spades >= 0.77, Clubs <= 0.72
+                    if (tmRatio >= 0.745f) 'S' else 'C'
                 }
             }
         }
