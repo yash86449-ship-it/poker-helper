@@ -46,6 +46,9 @@ class ScreenCaptureService : Service() {
         @Volatile
         var lastDebug: String = ""
 
+        @Volatile
+        var lastDebugPerCard = arrayOf("", "", "", "", "")
+
         fun detectSuitFromRankBox(left: Int, top: Int, right: Int, bottom: Int): Char? {
             synchronized(bitmapLock) {
                 val bmp = latestBitmap ?: return null
@@ -67,12 +70,12 @@ class ScreenCaptureService : Service() {
                         val r = Color.red(p)
                         val g = Color.green(p)
                         val b = Color.blue(p)
-                        if (r > 150 && (r - g) > 55 && (r - b) > 45) {
+                        if (r > 130 && (r - g) > 40 && (r - b) > 30) {
                             redCount++
                         }
                     }
                 }
-                val isRedSuit = redCount >= 6
+                val isRedSuit = redCount >= 2
 
                 // 2. Scan the SUIT ICON directly BELOW the rank box
                 val scanLeft = (left - (rankW * 0.2f).toInt()).coerceIn(0, bmp.width - 1)
@@ -85,7 +88,7 @@ class ScreenCaptureService : Service() {
                     val g = Color.green(p)
                     val b = Color.blue(p)
                     return if (isRedSuit) {
-                        r > 145 && (r - g) > 50 && (r - b) > 40
+                        r > 140 && (r - g) > 45 && (r - b) > 35
                     } else {
                         r < 85 && g < 90 && b < 100
                     }
@@ -107,8 +110,10 @@ class ScreenCaptureService : Service() {
                     }
                 }
 
+                val colTag = if (isRedSuit) "R($redCount)" else "B($redCount)"
+
                 if (minX == Int.MAX_VALUE || maxX <= minX || maxY <= minY) {
-                    lastDebug = "noIcon"
+                    lastDebug = "$colTag noIcon"
                     return null
                 }
 
@@ -128,7 +133,7 @@ class ScreenCaptureService : Service() {
                 val midFill = rowFillRatio(0.50f)
                 val botFill = rowFillRatio(0.82f)
 
-                lastDebug = "${w}x${h} t=${"%.2f".format(topFill)} m=${"%.2f".format(midFill)} b=${"%.2f".format(botFill)}"
+                lastDebug = "$colTag t=${"%.2f".format(topFill)} m=${"%.2f".format(midFill)} b=${"%.2f".format(botFill)}"
 
                 return if (isRedSuit) {
                     // Heart is wide at top; Diamond tapers sharply at top
