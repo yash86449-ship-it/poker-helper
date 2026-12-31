@@ -33,7 +33,7 @@ class PokerAccessibilityService : AccessibilityService() {
     private val fallbackSuits = listOf('C', 'D', 'H', 'S', 'C')
 
     companion object {
-        var isRunning = false
+        var isRunning = true
         var tapDelayMs = 180L
         var onLog: ((String) -> Unit)? = null
 
@@ -62,6 +62,7 @@ class PokerAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        isRunning = true
         startPollingIfNeeded()
     }
 
