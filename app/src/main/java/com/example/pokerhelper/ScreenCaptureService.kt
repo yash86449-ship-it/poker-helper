@@ -54,14 +54,17 @@ class ScreenCaptureService : Service() {
                 val bmp = latestBitmap ?: return null
                 if (bmp.isRecycled) return null
 
-                val rankW = (right - left).coerceAtLeast(16)
-                val rankH = (bottom - top).coerceAtLeast(16)
+                val boxW = (right - left).coerceAtLeast(16)
+                val boxH = (bottom - top).coerceAtLeast(16)
+                val isFullCardBox = boxH > (boxW * 1.15f)
 
-                // 1. Check Red vs Black directly on the rank text itself (full rank box)
+                // 1. Check Red vs Black on the rank text region
                 val rLeft = left.coerceIn(0, bmp.width - 1)
-                val rRight = right.coerceIn(rLeft + 1, bmp.width)
+                val rRight = (if (isFullCardBox) left + (boxW * 0.55f).toInt() else right)
+                    .coerceIn(rLeft + 1, bmp.width)
                 val rTop = top.coerceIn(0, bmp.height - 1)
-                val rBottom = bottom.coerceIn(rTop + 1, bmp.height)
+                val rBottom = (if (isFullCardBox) top + (boxH * 0.35f).toInt() else bottom)
+                    .coerceIn(rTop + 1, bmp.height)
 
                 var redCount = 0
                 for (y in rTop until rBottom) {
@@ -77,11 +80,23 @@ class ScreenCaptureService : Service() {
                 }
                 val isRedSuit = redCount >= 2
 
-                // 2. Scan the SUIT ICON directly BELOW the rank box
-                val scanLeft = (left - (rankW * 0.2f).toInt()).coerceIn(0, bmp.width - 1)
-                val scanRight = (right + (rankW * 0.2f).toInt()).coerceIn(scanLeft + 1, bmp.width)
-                val scanTop = bottom.coerceIn(0, bmp.height - 1)
-                val scanBottom = (bottom + (rankH * 1.35f).toInt()).coerceIn(scanTop + 1, bmp.height)
+                // 2. Scan the suit icon area (auto-adjusts for full card box vs rank-only box)
+                val scanLeft: Int
+                val scanRight: Int
+                val scanTop: Int
+                val scanBottom: Int
+
+                if (isFullCardBox) {
+                    scanLeft = left.coerceIn(0, bmp.width - 1)
+                    scanRight = (left + (boxW * 0.50f).toInt()).coerceIn(scanLeft + 1, bmp.width)
+                    scanTop = (top + (boxH * 0.45f).toInt()).coerceIn(0, bmp.height - 1)
+                    scanBottom = (top + (boxH * 0.76f).toInt()).coerceIn(scanTop + 1, bmp.height)
+                } else {
+                    scanLeft = (left - (boxW * 0.2f).toInt()).coerceIn(0, bmp.width - 1)
+                    scanRight = (right + (boxW * 0.2f).toInt()).coerceIn(scanLeft + 1, bmp.width)
+                    scanTop = bottom.coerceIn(0, bmp.height - 1)
+                    scanBottom = (bottom + (boxH * 1.35f).toInt()).coerceIn(scanTop + 1, bmp.height)
+                }
 
                 fun isSuitColor(p: Int): Boolean {
                     val r = Color.red(p)
@@ -114,7 +129,7 @@ class ScreenCaptureService : Service() {
 
                 if (minX == Int.MAX_VALUE || maxX <= minX || maxY <= minY) {
                     lastDebug = "$colTag noIcon"
-                    return null
+                    return if (isRedSuit) 'H' else 'S'
                 }
 
                 val w = (maxX - minX + 1).coerceAtLeast(1)
