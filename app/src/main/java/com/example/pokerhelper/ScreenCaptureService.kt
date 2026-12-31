@@ -158,10 +158,7 @@ class ScreenCaptureService : Service() {
                     // Verified on real Stake data: Spades >= 0.77, Clubs <= 0.72
                 
                     val isSpade = (tmRatio in 0.74f..0.87f) || (tmRatio >= 0.99f)
-                    if (isSpade) 'S' else 'C'
-
-                    
-                    
+                    if (isSpade) 'S' else 'C'        
                 }
             }
         }
