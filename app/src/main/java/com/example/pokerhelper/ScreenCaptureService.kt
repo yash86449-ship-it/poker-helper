@@ -156,7 +156,7 @@ class ScreenCaptureService : Service() {
                     if (topFill >= 0.68f) 'H' else 'D'
                 } else {
                     // Verified on real Stake data: Spades >= 0.77, Clubs <= 0.72
-                    if (tmRatio >= 0.745f) 'S' else 'C'
+                    if (tmRatio >= 0.765f) 'S' else 'C'
                 }
             }
         }
