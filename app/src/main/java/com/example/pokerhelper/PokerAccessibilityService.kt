@@ -2,22 +2,12 @@ package com.example.pokerhelper
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
-import android.graphics.Color
 import android.graphics.Path
-import android.graphics.PixelFormat
 import android.graphics.Rect
-import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
-import android.view.Gravity
-import android.view.MotionEvent
-import android.view.View
-import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import android.widget.LinearLayout
-import android.widget.TextView
-import kotlin.math.abs
 
 class PokerAccessibilityService : AccessibilityService() {
 
@@ -39,27 +29,19 @@ class PokerAccessibilityService : AccessibilityService() {
     private var betAgainWaitStartedAt = 0L
     private var busySinceMs = 0L
 
-    // Floating ON/OFF + Live Card/Lock + Suit Debug overlay state
-    private var windowManager: WindowManager? = null
-    private var floatingContainer: LinearLayout? = null
-    private var togglePill: TextView? = null
-    private var cardsInfoPill: TextView? = null
-    private var debugPill: TextView? = null
-    private var overlayParams: WindowManager.LayoutParams? = null
-
     private val validRanks = setOf("2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A")
     private val fallbackSuits = listOf('C', 'D', 'H', 'S', 'C')
 
     companion object {
         var isRunning = false
-        var tapDelayMs = 180L                            // Slightly safer gap so Chrome never drops a tap
+        var tapDelayMs = 180L
         var onLog: ((String) -> Unit)? = null
 
         private const val POLL_INTERVAL_MS = 100L
-        private const val REQUIRED_STABLE_READS = 2      // 2 identical reads 100ms apart
-        private const val AFTER_HOLDS_TO_DEAL_MS = 520L  // Extra settle time before hitting DEAL
-        private const val BET_AGAIN_TIMEOUT_MS = 5000L   // Safety reset if BET AGAIN isn't found
-        private const val BUSY_WATCHDOG_MS = 3800L       // Hard safety unlock if a callback ever drops
+        private const val REQUIRED_STABLE_READS = 2
+        private const val AFTER_HOLDS_TO_DEAL_MS = 520L
+        private const val BET_AGAIN_TIMEOUT_MS = 5000L
+        private const val BUSY_WATCHDOG_MS = 3800L
     }
 
     private val pollRunnable = object : Runnable {
@@ -71,7 +53,7 @@ class PokerAccessibilityService : AccessibilityService() {
             try {
                 tick()
             } catch (_: Throwable) {
-                // Keep polling quietly without cluttering log
+                // Keep polling quietly
             } finally {
                 handler.postDelayed(this, POLL_INTERVAL_MS)
             }
@@ -80,221 +62,11 @@ class PokerAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        showFloatingOverlay()
         startPollingIfNeeded()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (isRunning) startPollingIfNeeded()
-    }
-
-    private fun showFloatingOverlay() {
-        if (floatingContainer != null) {
-            updateFloatingToggleStyle()
-            return
-        }
-
-        val wm = getSystemService(WINDOW_SERVICE) as WindowManager
-        windowManager = wm
-
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.START
-            elevation = 12f
-        }
-
-        val topRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-
-        // Left: ON / OFF Toggle Pill
-        val toggleTv = TextView(this).apply {
-            textSize = 13f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            setPadding(28, 16, 28, 16)
-        }
-
-        // Right: Live Cards + Locked Hold Display Pill
-        val infoTv = TextView(this).apply {
-            textSize = 12f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            setPadding(24, 16, 28, 16)
-            text = "Waiting..."
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = 40f
-                setColor(Color.parseColor("#E61E293B"))
-                setStroke(2, Color.parseColor("#80FFFFFF"))
-            }
-        }
-
-        val infoLp = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply {
-            leftMargin = 12
-        }
-
-        topRow.addView(toggleTv)
-        topRow.addView(infoTv, infoLp)
-
-        // Bottom: Suit Detection Debug Pill (shows exact R/B count & t/m/b ratios)
-        val dbgTv = TextView(this).apply {
-            textSize = 10f
-            setTextColor(Color.parseColor("#E2E8F0"))
-            gravity = Gravity.START
-            setPadding(20, 10, 20, 10)
-            text = "Suit debug ready..."
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = 24f
-                setColor(Color.parseColor("#CC0F172A"))
-                setStroke(1, Color.parseColor("#66FFFFFF"))
-            }
-        }
-
-        val dbgLp = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply {
-            topMargin = 8
-        }
-
-        container.addView(topRow)
-        container.addView(dbgTv, dbgLp)
-
-        val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = 24
-            y = 180
-        }
-
-        // Smooth drag anywhere on the bar + tap ON/OFF to toggle
-        var initialX = 0
-        var initialY = 0
-        var touchX = 0f
-        var touchY = 0f
-        var isDragging = false
-
-        val dragListener = View.OnTouchListener { view, event ->
-            when (event.action) {
-                MotionEvent.ACTION_DOWN -> {
-                    initialX = params.x
-                    initialY = params.y
-                    touchX = event.rawX
-                    touchY = event.rawY
-                    isDragging = false
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = (event.rawX - touchX).toInt()
-                    val dy = (event.rawY - touchY).toInt()
-                    if (abs(dx) > 10 || abs(dy) > 10) {
-                        isDragging = true
-                        params.x = initialX + dx
-                        params.y = initialY + dy
-                        wm.updateViewLayout(container, params)
-                    }
-                    true
-                }
-                MotionEvent.ACTION_UP -> {
-                    if (!isDragging && view == toggleTv) {
-                        toggleRunning()
-                    }
-                    true
-                }
-                else -> false
-            }
-        }
-
-        toggleTv.setOnTouchListener(dragListener)
-        infoTv.setOnTouchListener(dragListener)
-        dbgTv.setOnTouchListener(dragListener)
-
-        floatingContainer = container
-        togglePill = toggleTv
-        cardsInfoPill = infoTv
-        debugPill = dbgTv
-        overlayParams = params
-        updateFloatingToggleStyle()
-
-        try {
-            wm.addView(container, params)
-        } catch (_: Throwable) {
-            floatingContainer = null
-        }
-    }
-
-    private fun updateCardsOverlay(text: String) {
-        handler.post {
-            cardsInfoPill?.text = text
-        }
-    }
-
-    private fun formatCardsShort(cards: List<Card>): String {
-        return cards.joinToString(" ") { c ->
-            val r = when (c.rank) {
-                11 -> "J"; 12 -> "Q"; 13 -> "K"; 14 -> "A"; else -> c.rank.toString()
-            }
-            val s = when (c.suit) {
-                'H' -> "♥"; 'D' -> "♦"; 'S' -> "♠"; 'C' -> "♣"; else -> c.suit.toString()
-            }
-            "$r$s"
-        }
-    }
-
-    private fun toggleRunning() {
-        isRunning = !isRunning
-        if (isRunning) {
-            enterPhase(Phase.WAIT_FOR_CARDS)
-            lockedRoundRankSig = ""
-            badFrameStreak = 0
-            resetStability()
-            updateCardsOverlay("Ready")
-            startPollingIfNeeded()
-        } else {
-            isPolling = false
-            handler.removeCallbacksAndMessages(null)
-            enterPhase(Phase.WAIT_FOR_CARDS)
-            resetStability()
-            updateCardsOverlay("Paused")
-        }
-        updateFloatingToggleStyle()
-    }
-
-    private fun updateFloatingToggleStyle() {
-        val tv = togglePill ?: return
-        val bg = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = 40f
-            setColor(if (isRunning) Color.parseColor("#E616A34A") else Color.parseColor("#E6DC2626"))
-            setStroke(2, Color.parseColor("#99FFFFFF"))
-        }
-        tv.background = bg
-        tv.text = if (isRunning) "● ON" else "● OFF"
-    }
-
-    private fun removeFloatingOverlay() {
-        val view: View? = floatingContainer
-        if (view != null) {
-            try {
-                windowManager?.removeView(view)
-            } catch (_: Throwable) {
-            }
-            floatingContainer = null
-            togglePill = null
-            cardsInfoPill = null
-            debugPill = null
-        }
     }
 
     private fun startPollingIfNeeded() {
@@ -339,17 +111,11 @@ class PokerAccessibilityService : AccessibilityService() {
     }
 
     private fun tick() {
-        // Keep floating pill synced if toggled from MainActivity
-        togglePill?.let {
-            val expected = if (isRunning) "● ON" else "● OFF"
-            if (it.text.toString() != expected) updateFloatingToggleStyle()
-        }
-
         val root = rootInActiveWindow ?: return
         val activePkg = root.packageName?.toString() ?: return
         if (activePkg == packageName) return
 
-        // Watchdog: never let BUSY_ACTING freeze the app
+        // Watchdog: never let BUSY_ACTING freeze the service
         if (phase == Phase.BUSY_ACTING) {
             if (System.currentTimeMillis() - busySinceMs > BUSY_WATCHDOG_MS) {
                 enterPhase(Phase.WAIT_FOR_CARDS)
@@ -439,9 +205,6 @@ class PokerAccessibilityService : AccessibilityService() {
                 fallbackSuits[idx]
             }
 
-            ScreenCaptureService.lastDebugPerCard[idx] =
-                "${rankText}${suit}: ${ScreenCaptureService.lastDebug}"
-
             val dbg = ScreenCaptureService.lastDebug
             if (ScreenCaptureService.isCapturing &&
                 (dbg.contains("noIcon") || dbg.contains("1.00 m=1.00 b=1.00"))
@@ -467,7 +230,7 @@ class PokerAccessibilityService : AccessibilityService() {
 
         badFrameStreak = 0
 
-        // Double-check stability: exact same 5 ranks & suits twice in a row (100ms apart)
+        // Require 2 identical reads 100ms apart
         val fullSig = cards.joinToString("-") { "${it.rank}${it.suit}" }
         if (fullSig == lastCandidateFullSig) {
             stableStreak++
@@ -485,20 +248,9 @@ class PokerAccessibilityService : AccessibilityService() {
         enterPhase(Phase.BUSY_ACTING)
 
         val holds = PokerEngine.getOptimalHolds(cards)
-        val shortCards = formatCardsShort(cards)
-        val holdLabel = if (holds.isEmpty()) "NONE" else holds.joinToString(",")
-
-        // Update floating overlay right next to ON/OFF pill
-        updateCardsOverlay("$shortCards | 🔒[$holdLabel]")
-
-        // Update bottom suit debug pill with all 5 cards' R/B counts & t/m/b ratios
-        val debugLines = ScreenCaptureService.lastDebugPerCard.joinToString("\n")
-        handler.post { debugPill?.text = debugLines }
-
-        // Clean log: ONLY cards and chosen hold values
         onLog?.invoke("Hand: $fullSig | Hold: $holds")
 
-        // 1. Tap each held card (center of card body for better hit accuracy)
+        // 1. Tap each held card
         holds.forEachIndexed { idx, slot ->
             val r = tapRects[slot]
             val tapX = r.exactCenterX()
@@ -554,7 +306,6 @@ class PokerAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         isPolling = false
         handler.removeCallbacks(pollRunnable)
-        removeFloatingOverlay()
         super.onDestroy()
     }
 }
