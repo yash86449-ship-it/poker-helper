@@ -39,11 +39,12 @@ class PokerAccessibilityService : AccessibilityService() {
     private var betAgainWaitStartedAt = 0L
     private var busySinceMs = 0L
 
-    // Floating ON/OFF + Live Card/Lock overlay state
+    // Floating ON/OFF + Live Card/Lock + Suit Debug overlay state
     private var windowManager: WindowManager? = null
     private var floatingContainer: LinearLayout? = null
     private var togglePill: TextView? = null
     private var cardsInfoPill: TextView? = null
+    private var debugPill: TextView? = null
     private var overlayParams: WindowManager.LayoutParams? = null
 
     private val validRanks = setOf("2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A")
@@ -97,9 +98,14 @@ class PokerAccessibilityService : AccessibilityService() {
         windowManager = wm
 
         val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.START
+            elevation = 12f
+        }
+
+        val topRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            elevation = 12f
         }
 
         // Left: ON / OFF Toggle Pill
@@ -132,8 +138,33 @@ class PokerAccessibilityService : AccessibilityService() {
             leftMargin = 12
         }
 
-        container.addView(toggleTv)
-        container.addView(infoTv, infoLp)
+        topRow.addView(toggleTv)
+        topRow.addView(infoTv, infoLp)
+
+        // Bottom: Suit Detection Debug Pill (shows exact R/B count & t/m/b ratios)
+        val dbgTv = TextView(this).apply {
+            textSize = 10f
+            setTextColor(Color.parseColor("#E2E8F0"))
+            gravity = Gravity.START
+            setPadding(20, 10, 20, 10)
+            text = "Suit debug ready..."
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 24f
+                setColor(Color.parseColor("#CC0F172A"))
+                setStroke(1, Color.parseColor("#66FFFFFF"))
+            }
+        }
+
+        val dbgLp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            topMargin = 8
+        }
+
+        container.addView(topRow)
+        container.addView(dbgTv, dbgLp)
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -187,10 +218,12 @@ class PokerAccessibilityService : AccessibilityService() {
 
         toggleTv.setOnTouchListener(dragListener)
         infoTv.setOnTouchListener(dragListener)
+        dbgTv.setOnTouchListener(dragListener)
 
         floatingContainer = container
         togglePill = toggleTv
         cardsInfoPill = infoTv
+        debugPill = dbgTv
         overlayParams = params
         updateFloatingToggleStyle()
 
@@ -260,6 +293,7 @@ class PokerAccessibilityService : AccessibilityService() {
             floatingContainer = null
             togglePill = null
             cardsInfoPill = null
+            debugPill = null
         }
     }
 
@@ -405,9 +439,12 @@ class PokerAccessibilityService : AccessibilityService() {
                 fallbackSuits[idx]
             }
 
+            ScreenCaptureService.lastDebugPerCard[idx] =
+                "${rankText}${suit}: ${ScreenCaptureService.lastDebug}"
+
             val dbg = ScreenCaptureService.lastDebug
             if (ScreenCaptureService.isCapturing &&
-                (dbg == "noIcon" || dbg.contains("1.00 m=1.00 b=1.00"))
+                (dbg.contains("noIcon") || dbg.contains("1.00 m=1.00 b=1.00"))
             ) {
                 badFrameStreak++
                 if (badFrameStreak < 6) {
@@ -453,6 +490,10 @@ class PokerAccessibilityService : AccessibilityService() {
 
         // Update floating overlay right next to ON/OFF pill
         updateCardsOverlay("$shortCards | 🔒[$holdLabel]")
+
+        // Update bottom suit debug pill with all 5 cards' R/B counts & t/m/b ratios
+        val debugLines = ScreenCaptureService.lastDebugPerCard.joinToString("\n")
+        handler.post { debugPill?.text = debugLines }
 
         // Clean log: ONLY cards and chosen hold values
         onLog?.invoke("Hand: $fullSig | Hold: $holds")
