@@ -51,14 +51,14 @@ class ScreenCaptureService : Service() {
                 val bmp = latestBitmap ?: return null
                 if (bmp.isRecycled) return null
 
-                val cardW = (right - left).coerceAtLeast(16)
-                val cardH = (bottom - top).coerceAtLeast(16)
+                val rankW = (right - left).coerceAtLeast(16)
+                val rankH = (bottom - top).coerceAtLeast(16)
 
-                // Step 1: Strict Red vs Black check on the rank text itself (top-left of the card)
+                // 1. Check Red vs Black directly on the rank text itself (full rank box)
                 val rLeft = left.coerceIn(0, bmp.width - 1)
-                val rRight = (left + (cardW * 0.55f).toInt()).coerceIn(rLeft + 1, bmp.width)
+                val rRight = right.coerceIn(rLeft + 1, bmp.width)
                 val rTop = top.coerceIn(0, bmp.height - 1)
-                val rBottom = (top + (cardH * 0.35f).toInt()).coerceIn(rTop + 1, bmp.height)
+                val rBottom = bottom.coerceIn(rTop + 1, bmp.height)
 
                 var redCount = 0
                 for (y in rTop until rBottom) {
@@ -67,27 +67,27 @@ class ScreenCaptureService : Service() {
                         val r = Color.red(p)
                         val g = Color.green(p)
                         val b = Color.blue(p)
-                        if (r > 160 && (r - g) > 60 && (r - b) > 50) {
+                        if (r > 150 && (r - g) > 55 && (r - b) > 45) {
                             redCount++
                         }
                     }
                 }
-                val isRedSuit = redCount >= 4
+                val isRedSuit = redCount >= 6
 
-                // Step 2: Scan ONLY the suit icon region (45% to 76% down the card, left half)
-                val scanLeft = left.coerceIn(0, bmp.width - 1)
-                val scanRight = (left + (cardW * 0.50f).toInt()).coerceIn(scanLeft + 1, bmp.width)
-                val scanTop = (top + (cardH * 0.45f).toInt()).coerceIn(0, bmp.height - 1)
-                val scanBottom = (top + (cardH * 0.76f).toInt()).coerceIn(scanTop + 1, bmp.height)
+                // 2. Scan the SUIT ICON directly BELOW the rank box
+                val scanLeft = (left - (rankW * 0.2f).toInt()).coerceIn(0, bmp.width - 1)
+                val scanRight = (right + (rankW * 0.2f).toInt()).coerceIn(scanLeft + 1, bmp.width)
+                val scanTop = bottom.coerceIn(0, bmp.height - 1)
+                val scanBottom = (bottom + (rankH * 1.35f).toInt()).coerceIn(scanTop + 1, bmp.height)
 
                 fun isSuitColor(p: Int): Boolean {
                     val r = Color.red(p)
                     val g = Color.green(p)
                     val b = Color.blue(p)
                     return if (isRedSuit) {
-                        r > 155 && (r - g) > 55 && (r - b) > 40
+                        r > 145 && (r - g) > 50 && (r - b) > 40
                     } else {
-                        r < 75 && g < 80 && b < 90
+                        r < 85 && g < 90 && b < 100
                     }
                 }
 
@@ -109,7 +109,7 @@ class ScreenCaptureService : Service() {
 
                 if (minX == Int.MAX_VALUE || maxX <= minX || maxY <= minY) {
                     lastDebug = "noIcon"
-                    return if (isRedSuit) 'H' else 'S'
+                    return null
                 }
 
                 val w = (maxX - minX + 1).coerceAtLeast(1)
@@ -124,26 +124,19 @@ class ScreenCaptureService : Service() {
                     return count.toFloat() / w.toFloat()
                 }
 
-                val topFill = rowFillRatio(0.18f)
+                val topFill = rowFillRatio(0.22f)
                 val midFill = rowFillRatio(0.50f)
                 val botFill = rowFillRatio(0.82f)
 
-                                lastDebug = "${w}x${h} t=${"%.2f".format(topFill)} m=${"%.2f".format(midFill)} b=${"%.2f".format(botFill)}"
-
-                // Reject faded/dark-bleed animation frames on black suits (clean black suits always have b <= 0.10)
-                if (!isRedSuit && botFill > 0.18f) {
-                    lastDebug = "noIcon"
-                    return null
-                }
+                lastDebug = "${w}x${h} t=${"%.2f".format(topFill)} m=${"%.2f".format(midFill)} b=${"%.2f".format(botFill)}"
 
                 return if (isRedSuit) {
-                    // Heart is ~0.98 at top; Diamond is ~0.48 at top
-                    if (topFill >= 0.72f) 'H' else 'D'
+                    // Heart is wide at top; Diamond tapers sharply at top
+                    if (topFill >= 0.68f) 'H' else 'D'
                 } else {
-                    // Spade is 0.42–0.45 at top; Club is 0.35–0.37 at top
+                    // Spade is fuller/wider at upper-mid than Club
                     if (topFill >= 0.40f) 'S' else 'C'
                 }
-
             }
         }
     }
