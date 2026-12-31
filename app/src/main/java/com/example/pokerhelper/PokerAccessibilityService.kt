@@ -15,6 +15,7 @@ import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.math.abs
 
@@ -38,9 +39,11 @@ class PokerAccessibilityService : AccessibilityService() {
     private var betAgainWaitStartedAt = 0L
     private var busySinceMs = 0L
 
-    // Floating ON/OFF overlay state
+    // Floating ON/OFF + Live Card/Lock overlay state
     private var windowManager: WindowManager? = null
-    private var floatingView: TextView? = null
+    private var floatingContainer: LinearLayout? = null
+    private var togglePill: TextView? = null
+    private var cardsInfoPill: TextView? = null
     private var overlayParams: WindowManager.LayoutParams? = null
 
     private val validRanks = setOf("2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A")
@@ -48,14 +51,14 @@ class PokerAccessibilityService : AccessibilityService() {
 
     companion object {
         var isRunning = false
-        var tapDelayMs = 130L
+        var tapDelayMs = 180L                            // Slightly safer gap so Chrome never drops a tap
         var onLog: ((String) -> Unit)? = null
 
         private const val POLL_INTERVAL_MS = 100L
         private const val REQUIRED_STABLE_READS = 2      // 2 identical reads 100ms apart
-        private const val AFTER_HOLDS_TO_DEAL_MS = 380L  // settle after last hold tap before Deal
-        private const val BET_AGAIN_TIMEOUT_MS = 5000L   // safety reset if BET AGAIN isn't found
-        private const val BUSY_WATCHDOG_MS = 3500L       // hard safety unlock if a callback ever drops
+        private const val AFTER_HOLDS_TO_DEAL_MS = 520L  // Extra settle time before hitting DEAL
+        private const val BET_AGAIN_TIMEOUT_MS = 5000L   // Safety reset if BET AGAIN isn't found
+        private const val BUSY_WATCHDOG_MS = 3800L       // Hard safety unlock if a callback ever drops
     }
 
     private val pollRunnable = object : Runnable {
@@ -76,7 +79,7 @@ class PokerAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        showFloatingToggle()
+        showFloatingOverlay()
         startPollingIfNeeded()
     }
 
@@ -84,8 +87,8 @@ class PokerAccessibilityService : AccessibilityService() {
         if (isRunning) startPollingIfNeeded()
     }
 
-    private fun showFloatingToggle() {
-        if (floatingView != null) {
+    private fun showFloatingOverlay() {
+        if (floatingContainer != null) {
             updateFloatingToggleStyle()
             return
         }
@@ -93,13 +96,44 @@ class PokerAccessibilityService : AccessibilityService() {
         val wm = getSystemService(WINDOW_SERVICE) as WindowManager
         windowManager = wm
 
-        val tv = TextView(this).apply {
-            textSize = 14f
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            elevation = 12f
+        }
+
+        // Left: ON / OFF Toggle Pill
+        val toggleTv = TextView(this).apply {
+            textSize = 13f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            setPadding(34, 18, 34, 18)
-            elevation = 10f
+            setPadding(28, 16, 28, 16)
         }
+
+        // Right: Live Cards + Locked Hold Display Pill
+        val infoTv = TextView(this).apply {
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(24, 16, 28, 16)
+            text = "Waiting..."
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 40f
+                setColor(Color.parseColor("#E61E293B"))
+                setStroke(2, Color.parseColor("#80FFFFFF"))
+            }
+        }
+
+        val infoLp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            leftMargin = 12
+        }
+
+        container.addView(toggleTv)
+        container.addView(infoTv, infoLp)
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -110,17 +144,17 @@ class PokerAccessibilityService : AccessibilityService() {
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = 24
-            y = 220
+            y = 180
         }
 
-        // Smooth drag + tap detection
+        // Smooth drag anywhere on the bar + tap ON/OFF to toggle
         var initialX = 0
         var initialY = 0
         var touchX = 0f
         var touchY = 0f
         var isDragging = false
 
-        tv.setOnTouchListener { _, event ->
+        val dragListener = View.OnTouchListener { view, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     initialX = params.x
@@ -137,12 +171,12 @@ class PokerAccessibilityService : AccessibilityService() {
                         isDragging = true
                         params.x = initialX + dx
                         params.y = initialY + dy
-                        wm.updateViewLayout(tv, params)
+                        wm.updateViewLayout(container, params)
                     }
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!isDragging) {
+                    if (!isDragging && view == toggleTv) {
                         toggleRunning()
                     }
                     true
@@ -151,14 +185,37 @@ class PokerAccessibilityService : AccessibilityService() {
             }
         }
 
-        floatingView = tv
+        toggleTv.setOnTouchListener(dragListener)
+        infoTv.setOnTouchListener(dragListener)
+
+        floatingContainer = container
+        togglePill = toggleTv
+        cardsInfoPill = infoTv
         overlayParams = params
         updateFloatingToggleStyle()
 
         try {
-            wm.addView(tv, params)
+            wm.addView(container, params)
         } catch (_: Throwable) {
-            floatingView = null
+            floatingContainer = null
+        }
+    }
+
+    private fun updateCardsOverlay(text: String) {
+        handler.post {
+            cardsInfoPill?.text = text
+        }
+    }
+
+    private fun formatCardsShort(cards: List<Card>): String {
+        return cards.joinToString(" ") { c ->
+            val r = when (c.rank) {
+                11 -> "J"; 12 -> "Q"; 13 -> "K"; 14 -> "A"; else -> c.rank.toString()
+            }
+            val s = when (c.suit) {
+                'H' -> "♥"; 'D' -> "♦"; 'S' -> "♠"; 'C' -> "♣"; else -> c.suit.toString()
+            }
+            "$r$s"
         }
     }
 
@@ -169,36 +226,40 @@ class PokerAccessibilityService : AccessibilityService() {
             lockedRoundRankSig = ""
             badFrameStreak = 0
             resetStability()
+            updateCardsOverlay("Ready")
             startPollingIfNeeded()
         } else {
             isPolling = false
             handler.removeCallbacksAndMessages(null)
             enterPhase(Phase.WAIT_FOR_CARDS)
             resetStability()
+            updateCardsOverlay("Paused")
         }
         updateFloatingToggleStyle()
     }
 
     private fun updateFloatingToggleStyle() {
-        val tv = floatingView ?: return
+        val tv = togglePill ?: return
         val bg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = 50f
+            cornerRadius = 40f
             setColor(if (isRunning) Color.parseColor("#E616A34A") else Color.parseColor("#E6DC2626"))
-            setStroke(3, Color.parseColor("#99FFFFFF"))
+            setStroke(2, Color.parseColor("#99FFFFFF"))
         }
         tv.background = bg
         tv.text = if (isRunning) "● ON" else "● OFF"
     }
 
-    private fun removeFloatingToggle() {
-        val view: View? = floatingView
+    private fun removeFloatingOverlay() {
+        val view: View? = floatingContainer
         if (view != null) {
             try {
                 windowManager?.removeView(view)
             } catch (_: Throwable) {
             }
-            floatingView = null
+            floatingContainer = null
+            togglePill = null
+            cardsInfoPill = null
         }
     }
 
@@ -245,7 +306,7 @@ class PokerAccessibilityService : AccessibilityService() {
 
     private fun tick() {
         // Keep floating pill synced if toggled from MainActivity
-        floatingView?.let {
+        togglePill?.let {
             val expected = if (isRunning) "● ON" else "● OFF"
             if (it.text.toString() != expected) updateFloatingToggleStyle()
         }
@@ -387,14 +448,20 @@ class PokerAccessibilityService : AccessibilityService() {
         enterPhase(Phase.BUSY_ACTING)
 
         val holds = PokerEngine.getOptimalHolds(cards)
+        val shortCards = formatCardsShort(cards)
+        val holdLabel = if (holds.isEmpty()) "NONE" else holds.joinToString(",")
+
+        // Update floating overlay right next to ON/OFF pill
+        updateCardsOverlay("$shortCards | 🔒[$holdLabel]")
+
         // Clean log: ONLY cards and chosen hold values
         onLog?.invoke("Hand: $fullSig | Hold: $holds")
 
-        // 1. Tap each held card
+        // 1. Tap each held card (center of card body for better hit accuracy)
         holds.forEachIndexed { idx, slot ->
             val r = tapRects[slot]
             val tapX = r.exactCenterX()
-            val tapY = r.exactCenterY()
+            val tapY = r.exactCenterY() + (r.height() * 0.15f)
             handler.postDelayed({
                 tapAt(tapX, tapY)
             }, (idx + 1) * tapDelayMs)
@@ -446,7 +513,7 @@ class PokerAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         isPolling = false
         handler.removeCallbacks(pollRunnable)
-        removeFloatingToggle()
+        removeFloatingOverlay()
         super.onDestroy()
     }
 }
