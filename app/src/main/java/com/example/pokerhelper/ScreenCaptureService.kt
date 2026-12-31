@@ -157,7 +157,7 @@ class ScreenCaptureService : Service() {
                 } else {
                     // Verified on real Stake data: Spades >= 0.77, Clubs <= 0.72
                 val isShiftedFrame = (midFill < 0.65f) || (botFill >= 0.33f && topFill >= 0.69f)
-                val threshold = if (isShiftedFrame) 0.99f else 0.70f
+                val threshold = if (isShiftedFrame) 0.99f else 0.73f
                 if (tmRatio >= threshold) 'S' else 'C'
                     
                     
